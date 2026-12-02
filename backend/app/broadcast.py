@@ -144,6 +144,12 @@ class Broadcaster:
         self.index = index
         self.item_started = time.time() - cue_in
         item = items[index]
+        # Re-anchor the show clock on the item that really started, so a skip (or any drift)
+        # moves the show's end time and section times instead of leaving them stale.
+        anchored = self.item_started - float(item.get("start") or 0.0)
+        if abs(anchored - self.show_started) > 2:
+            log.info("Show clock moved by %+.0f s (skip or drift)", self.show_started - anchored)
+        self.show_started = anchored
         log.info("Now playing %d/%d: %s", index + 1, len(items), self.stream_title)
         if self.on_item:
             await self.on_item(show_id, item)

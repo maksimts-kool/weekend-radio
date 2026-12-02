@@ -33,6 +33,8 @@ export function SettingsPane() {
   );
 
   const known = state.voices.some((v) => v.id === form.voice);
+  const [customVoice, setCustomVoice] = useState(!known);
+  useEffect(() => { if (!known) setCustomVoice(true); }, [known]);
   const [voiceText, setVoiceText] = useState(`Добрый вечер! Вы слушаете ${state.settings.station_spoken || state.settings.station_name}.`);
   const [voiceBusy, setVoiceBusy] = useState(false);
   const audio = useRef<HTMLAudioElement>(null);
@@ -77,12 +79,6 @@ export function SettingsPane() {
               {num("cache_days", "Keep audio cache (days)", 1, 365)}
             </SimpleGrid>
 
-            <Title order={4} mt="md">Related songs</Title>
-            <SimpleGrid cols={3}>
-              {num("related_max_per_artist", "Max per artist / section", 1, 10)}
-              {num("related_min_seconds", "Shortest (sec)", 30, 600)}
-              {num("related_max_seconds", "Longest (sec)", 60, 1800)}
-            </SimpleGrid>
             <Text size="xs" c="dimmed">The stream is 192 kbps MP3; change it in <Code>liquidsoap/radio.liq</Code>.</Text>
           </Stack>
         </Card>
@@ -97,13 +93,19 @@ export function SettingsPane() {
                   { value: "piper", label: "Piper (natural, offline)" },
                   { value: "espeak", label: "espeak-ng (robotic, tiny)" },
                 ]} />
-              <Select label="Voice" allowDeselect={false} searchable value={known ? form.voice : "__custom"}
-                onChange={(v) => v && v !== "__custom" && set("voice", v)}
+              <Select label="Voice" allowDeselect={false} searchable value={known && !customVoice ? form.voice : "__custom"}
+                onChange={(v) => {
+                  if (!v) return;
+                  setCustomVoice(v === "__custom");
+                  if (v !== "__custom") set("voice", v);
+                }}
                 data={[...state.voices.map((v) => ({ value: v.id, label: v.label })), { value: "__custom", label: "Other (type below)" }]} />
             </SimpleGrid>
-            <TextInput label="Piper voice ID"
-              description="Any voice from rhasspy.github.io/piper-samples, e.g. de_DE-thorsten-high"
-              value={form.voice} onChange={(e) => set("voice", e.currentTarget.value.trim())} />
+            {customVoice && (
+              <TextInput label="Piper voice ID"
+                description="Any voice from rhasspy.github.io/piper-samples, e.g. de_DE-thorsten-high"
+                value={form.voice} onChange={(e) => set("voice", e.currentTarget.value.trim())} />
+            )}
             {!isRussianVoice(form.voice) && (
               <Select label="Voice for Russian names (when the main voice isn't Russian)" allowDeselect={false}
                 value={form.voice_cyrillic} onChange={(v) => v && set("voice_cyrillic", v)}
@@ -116,6 +118,40 @@ export function SettingsPane() {
           </Stack>
         </Card>
       </SimpleGrid>
+
+      <Card withBorder padding="lg">
+        <Title order={4}>Related songs</Title>
+        <Text size="sm" c="dimmed" mb="md">
+          Which services suggest songs for the related sections when a playlist is shorter than the show.
+        </Text>
+        <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg">
+          <Stack gap="sm">
+            <Checkbox label="ListenBrainz" description="Popular songs by artists listeners pair with the seed"
+              checked={form.related_listenbrainz}
+              onChange={(e) => set("related_listenbrainz", e.currentTarget.checked)} />
+            <Checkbox label="Deezer" description="Deezer's artist radio"
+              checked={form.related_deezer} onChange={(e) => set("related_deezer", e.currentTarget.checked)} />
+            <Select label="YouTube Mix" description="YouTube's own radio for each seed song" allowDeselect={false}
+              value={form.related_youtube_mix}
+              onChange={(v) => v && set("related_youtube_mix", v as Settings["related_youtube_mix"])}
+              data={[
+                { value: "always", label: "Mixed in with the others" },
+                { value: "fallback", label: "Only when the others run short" },
+                { value: "off", label: "Off" },
+              ]} />
+            {!form.related_listenbrainz && !form.related_deezer && form.related_youtube_mix === "off" && (
+              <Text size="xs" c="yellow">All services are off: short playlists won't be filled, so shows run shorter.</Text>
+            )}
+          </Stack>
+          <Stack gap="sm">
+            {num("related_max_per_artist", "Max songs per artist in a section", 1, 10)}
+            <SimpleGrid cols={2}>
+              {num("related_min_seconds", "Shortest song (sec)", 30, 600)}
+              {num("related_max_seconds", "Longest song (sec)", 60, 1800)}
+            </SimpleGrid>
+          </Stack>
+        </SimpleGrid>
+      </Card>
 
       <Card withBorder padding="lg">
         <Title order={4} mb="sm">Radio sound</Title>

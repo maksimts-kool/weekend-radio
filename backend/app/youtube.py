@@ -13,7 +13,7 @@ import shutil
 import time
 
 from . import config, db
-from .matching import iso_duration, score_result, split_artist_title
+from .matching import is_clean_title, iso_duration, score_result, split_artist_title
 from .net import client
 
 log = logging.getLogger("radio.youtube")
@@ -221,7 +221,10 @@ async def find_song(artist: str, title: str, duration_hint: float = 0.0) -> dict
 
 
 async def youtube_mix(video_id: str) -> list[dict]:
-    """YouTube's own "Mix" for a video, the last resort for related songs."""
+    """YouTube's own "Mix" (radio) for a video: related songs as ready-to-play tracks (cached)."""
+    cached = await db.cache_get("ytmix", video_id, max_age_days=7)
+    if cached is not None:
+        return cached
     try:
         info = await asyncio.to_thread(_ytdlp_flat, f"https://www.youtube.com/watch?v={video_id}&list=RD{video_id}")
     except Exception as exc:
@@ -230,6 +233,9 @@ async def youtube_mix(video_id: str) -> list[dict]:
     out = []
     for e in info.get("entries") or []:
         if e and e.get("id") and e["id"] != video_id:
-            out.append(_track(e["id"], e.get("title", ""), e.get("channel") or e.get("uploader") or "",
-                              e.get("duration") or 0, "related"))
+            t = _track(e["id"], e.get("title", ""), e.get("channel") or e.get("uploader") or "",
+                       e.get("duration") or 0, "related")
+            if is_clean_title(t["title"]):
+                out.append(t)
+    await db.cache_set("ytmix", video_id, out)
     return out

@@ -7,6 +7,9 @@ For each seed song:
    artists that listeners pair with the seed artist.
 3. **Deezer** (free, no key) adds songs from its "artist radio".
 
+YouTube's own "Mix" for a seed video lives in ``youtube.youtube_mix``. Each service can be
+turned on or off in the settings (``enabled``).
+
 Everything is cached in Postgres. MusicBrainz allows about one request per second and
 answers 503 when busy, so calls are spaced out and retried.
 """
@@ -180,15 +183,47 @@ async def deezer(artist: str, title: str, limit: int = 25) -> list[dict]:
 # ---------------------------------------------------------------- combined
 
 
-async def similar(artist: str, title: str) -> list[dict]:
+YOUTUBE_MIX_MODES = ("off", "fallback", "always")
+
+
+def enabled(settings: dict) -> dict:
+    """Which related-song services the settings turn on."""
+    mix = settings.get("related_youtube_mix", "fallback")
+    return {
+        "listenbrainz": bool(settings.get("related_listenbrainz", True)),
+        "deezer": bool(settings.get("related_deezer", True)),
+        "youtube_mix": mix if mix in YOUTUBE_MIX_MODES else "fallback",
+    }
+
+
+def any_enabled(settings: dict) -> bool:
+    on = enabled(settings)
+    return on["listenbrainz"] or on["deezer"] or on["youtube_mix"] != "off"
+
+
+async def similar(artist: str, title: str, use_listenbrainz: bool = True, use_deezer: bool = True) -> list[dict]:
     """Related songs for one seed, best sources first, sources mixed for variety."""
+    if not (use_listenbrainz or use_deezer):
+        return []
     canon = await canonical(artist, title)
     lists = []
-    if canon.get("artist_mbid"):
+    if use_listenbrainz and canon.get("artist_mbid"):
         lists.append(await listenbrainz(canon["artist_mbid"]))
-    lists.append(await deezer(canon["artist"], canon["title"]))
+    if use_deezer:
+        lists.append(await deezer(canon["artist"], canon["title"]))
     return interleave([x for x in lists if x])
 
 
-def sources_summary() -> str:
-    return "MusicBrainz + ListenBrainz + Deezer"
+def sources_summary(settings: dict) -> str:
+    on = enabled(settings)
+    names = []
+    if on["listenbrainz"]:
+        names.append("ListenBrainz")
+    if on["deezer"]:
+        names.append("Deezer")
+    if on["youtube_mix"] == "always":
+        names.append("YouTube Mix")
+    text = " + ".join(names)
+    if on["youtube_mix"] == "fallback":
+        text = f"{text} (falls back to YouTube Mix)" if text else "YouTube Mix (fallback only)"
+    return text or "off"

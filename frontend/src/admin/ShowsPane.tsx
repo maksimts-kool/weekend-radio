@@ -30,7 +30,7 @@ export function ShowsPane() {
             <Table highlightOnHover verticalSpacing="sm">
               <Table.Thead>
                 <Table.Tr>
-                  <Table.Th>Start</Table.Th><Table.Th>Day</Table.Th><Table.Th>Playlist</Table.Th>
+                  <Table.Th>Start</Table.Th><Table.Th>Playlist</Table.Th>
                   <Table.Th>Status</Table.Th><Table.Th>Length</Table.Th><Table.Th />
                 </Table.Tr>
               </Table.Thead>
@@ -57,9 +57,8 @@ function ShowRow({ show: s, onOpen }: { show: ShowSummary; onOpen: () => void })
     <Table.Tr>
       <Table.Td>
         {dateTimeOf(s.scheduled_start)}
-        {s.manual && <Text span size="xs" c="dimmed"> · manual</Text>}
+        {s.manual && <Text size="xs" c="dimmed">manual · {DAY_LABEL[s.day]} playlist</Text>}
       </Table.Td>
-      <Table.Td>{DAY_LABEL[s.day]}</Table.Td>
       <Table.Td>
         {s.playlist_name ?? <Text span c="dimmed">–</Text>}
         {s.period_label && <Text size="xs" c="dimmed">{s.period_label}</Text>}
@@ -131,8 +130,7 @@ function TimelineModal({ id, onClose, onAir }: { id: string; onClose: () => void
           {tl && (
             <Text size="sm" c="dimmed">
               {tl.playlist.period_label} · {minutes(tl.total)} of {minutes(tl.target)} ·{" "}
-              {tl.items.filter((i) => i.type === "track").length} songs ·{" "}
-              {tl.mode === "mixed" ? "playlist + related" : "playlist only"}
+              {tl.items.filter((i) => i.type === "track").length} songs
             </Text>
           )}
         </div>
@@ -145,7 +143,7 @@ function TimelineModal({ id, onClose, onAir }: { id: string; onClose: () => void
           <div key={sec.index}>
             <Group gap="sm" mt="sm" mb={4}>
               <Badge variant="light" color={KIND_COLOR[sec.kind]}>{sec.kind === "related" ? "Related" : "Playlist"}</Badge>
-              <Text fw={600}>{sec.subtitle}</Text>
+              {sec.kind === "related" && <Text fw={600}>{sec.subtitle}</Text>}
               <Text size="sm" c="dimmed">{sec.tracks} songs · {minutes(sec.duration)}</Text>
             </Group>
             <Table striped verticalSpacing={4}>

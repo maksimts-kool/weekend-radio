@@ -31,16 +31,12 @@ export function LivePane() {
 
   return (
     <Stack gap="lg">
-      <PaneHeader title="Live">
-        <Badge size="lg" color={now.on_air ? "red" : "gray"} variant={now.on_air ? "filled" : "light"}>
-          {now.on_air ? "On air" : "Off air"}
-        </Badge>
-      </PaneHeader>
+      <PaneHeader title="Live" />
 
       <Integrations />
 
+      {now.on_air && item && (
       <Card withBorder padding="lg">
-        {now.on_air && item ? (
           <Flex gap="lg" direction={{ base: "column", md: "row" }} align={{ md: "center" }}>
             {item.thumbnail ? (
               <Cover src={item.thumbnail} size={120} radius="md" />
@@ -60,7 +56,7 @@ export function LivePane() {
               <Group justify="space-between" mt={6}>
                 <Text size="xs" c="dimmed" ff="monospace">{clock(elapsed)} / {clock(item.duration)}</Text>
                 <Text size="xs" c="dimmed">
-                  {now.show?.playlist.name} · ends ~{now.show && timeOf(now.show.started_at + now.show.total)}
+                  Show ends ~{now.show && timeOf(now.show.started_at + now.show.total)}
                 </Text>
               </Group>
             </Box>
@@ -80,17 +76,8 @@ export function LivePane() {
               </Button>
             </Stack>
           </Flex>
-        ) : (
-          <>
-            <Title order={3}>Off air</Title>
-            <Text c="dimmed">
-              {now.next_show
-                ? `Next: ${DAY_LABEL[now.next_show.day]} ${dateTimeOf(now.next_show.starts_at)}${now.next_show.playlist_name ? ` · ${now.next_show.playlist_name}` : ""}`
-                : "No upcoming shows. Enable a day on the Schedule page."}
-            </Text>
-          </>
-        )}
       </Card>
+      )}
 
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg">
         <Card withBorder padding="lg">

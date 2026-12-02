@@ -59,39 +59,55 @@ async def _related_pool(seeds: list[dict], settings: dict, used_keys: set[str], 
                         need: float) -> list[dict]:
     """Playable related songs for one section, best matches first.
 
-    Each seed is looked up on MusicBrainz; ListenBrainz and Deezer suggest related
-    songs; each suggestion is matched to a YouTube video until there is
-    enough music. YouTube's own "Mix" of the seeds is the last resort.
+    Uses the services turned on in the settings: each seed is looked up on MusicBrainz;
+    ListenBrainz and Deezer suggest related songs, and each suggestion is matched to a
+    YouTube video until there is enough music. YouTube's own "Mix" of a seed is already a
+    list of videos: it is mixed in ("always") or only used when the others run short ("fallback").
     """
+    on = recommend.enabled(settings)
     min_s, max_s = float(settings["related_min_seconds"]), float(settings["related_max_seconds"])
-    lists = [await recommend.similar(seed["artist"], seed["title"]) for seed in seeds]
+    lists = []
+    for seed in seeds:
+        per_seed = [await recommend.similar(seed["artist"], seed["title"], on["listenbrainz"], on["deezer"])]
+        if on["youtube_mix"] == "always" and seed.get("video_id"):
+            per_seed.append([{**m, "via": "youtube-mix"} for m in await youtube.youtube_mix(seed["video_id"])])
+        lists.append(planner.interleave([x for x in per_seed if x]))
     pool: list[dict] = []
     pool_ids: set[str] = set()
     total, searched, seen = 0.0, 0, set()
+
+    def add(t: dict, via: str) -> None:
+        nonlocal total
+        if t["video_id"] in used_ids or t["video_id"] in pool_ids or not (min_s <= t["duration"] <= max_s):
+            return
+        pool.append({**t, "via": via})
+        pool_ids.add(t["video_id"])
+        total += t["duration"]
+
     for cand in planner.interleave(lists):
+        if total >= need * 1.3 + 300:
+            break
         key = planner.norm_key(cand)
         if key in used_keys or key in seen:
             continue
         seen.add(key)
+        if cand.get("video_id"):  # from YouTube Mix: already a video, no search needed
+            add(cand, cand.get("via", "youtube-mix"))
+            continue
         if cand.get("duration") and not (min_s <= cand["duration"] <= max_s):
             continue  # known length out of range: don't spend a search on it
-        if total >= need * 1.3 + 300 or searched >= MAX_SEARCHES_PER_SECTION:
-            break
+        if searched >= MAX_SEARCHES_PER_SECTION:
+            continue
         searched += 1
         t = await youtube.find_song(cand["artist"], cand["title"], cand.get("duration") or 0)
-        if t and t["video_id"] not in used_ids and t["video_id"] not in pool_ids and min_s <= t["duration"] <= max_s:
-            pool.append({**t, "via": cand.get("via", "")})
-            pool_ids.add(t["video_id"])
-            total += t["duration"]
-    if total < need:
+        if t:
+            add(t, cand.get("via", ""))
+    if total < need and on["youtube_mix"] == "fallback":
         log.info("Recommendations gave %.0f of %.0f s; adding YouTube Mix suggestions", total, need)
         for mix in planner.interleave([await youtube.youtube_mix(s["video_id"]) for s in seeds[:3]]):
-            if planner.norm_key(mix) in used_keys or mix["video_id"] in used_ids or mix["video_id"] in pool_ids:
-                continue
-            if min_s <= mix["duration"] <= max_s:
-                pool.append({**mix, "via": "youtube-mix"})
-                pool_ids.add(mix["video_id"])
-    vias = {}
+            if planner.norm_key(mix) not in used_keys:
+                add(mix, "youtube-mix")
+    vias: dict[str, int] = {}
     for t in pool:
         vias[t["via"]] = vias.get(t["via"], 0) + 1
     log.info("Related candidates for %s: %s", ", ".join(s["artist"] for s in seeds),
@@ -173,6 +189,9 @@ async def build_show(
 
     playlist_total = planner.total_duration(tracks)
     shape = planner.section_plan(playlist_total, len(tracks), target, int(day_cfg.get("sections") or 3))
+    if shape["mode"] == "mixed" and not recommend.any_enabled(settings):
+        warnings.append("Related songs are turned off in Settings: the show will be shorter than planned.")
+        shape = {**shape, "mode": "playlist_only", "related_total": 0.0, "related_per_section": 0.0}
     n = shape["n"]
     chunks = planner.split_even(tracks, n)
     n = len(chunks)

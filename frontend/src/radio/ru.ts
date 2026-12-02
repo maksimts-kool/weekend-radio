@@ -3,8 +3,6 @@ import type { DayName } from "../api";
 
 export const DAY_RU: Record<DayName, string> = { friday: "Пятница", saturday: "Суббота", sunday: "Воскресенье" };
 
-const MONTHS = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"];
-
 /** Russian plural: plural(5, ["слушатель", "слушателя", "слушателей"]) -> "слушателей". */
 export function plural(n: number, forms: [string, string, string]): string {
   const a = Math.abs(Math.trunc(n));
@@ -25,13 +23,4 @@ export function minutesRu(seconds: number): string {
   if (m < 60) return `${m} мин`;
   const rest = m % 60;
   return `${Math.floor(m / 60)} ч${rest ? ` ${rest} мин` : ""}`;
-}
-
-/** "2026-11" -> "Ноябрь–декабрь 2026" */
-export function periodRu(key?: string | null): string {
-  if (!key) return "";
-  const [y, m] = key.split("-").map(Number);
-  if (!y || !m) return "";
-  const first = MONTHS[m - 1];
-  return `${first[0].toUpperCase()}${first.slice(1)}–${MONTHS[m]} ${y}`;
 }

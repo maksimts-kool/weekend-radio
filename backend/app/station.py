@@ -38,6 +38,7 @@ class Station:
         self.prep_tasks: dict[str, asyncio.Task] = {}
         self.progress: dict[str, dict] = {}
         self.go_live_after_prep: set[str] = set()
+        self._stored_start: dict[str, float] = {}  # show id -> show start last written to the DB
 
     def now(self) -> datetime:
         return datetime.now(config.TZ)
@@ -194,6 +195,11 @@ class Station:
     async def _on_item(self, sid: str, item: dict) -> None:
         if item.get("type") == "track" and item.get("video_id"):
             await db.record_play(item["video_id"], sid)
+        # Keep the stored start in step with skips, so a restart rejoins at the right item.
+        started = self.broadcast.show_started
+        if abs(started - self._stored_start.get(sid, started)) > 2:
+            await db.update_show(sid, started_at=datetime.fromtimestamp(started, config.TZ))
+        self._stored_start[sid] = started
 
     async def _on_show_end(self, sid: str, completed: bool) -> None:
         await db.update_show(sid, status="done" if completed else "stopped", ended_at="now")

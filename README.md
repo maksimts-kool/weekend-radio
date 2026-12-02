@@ -42,7 +42,9 @@ A show is built 3 hours before air time (configurable):
    Each related section is inspired by the playlist songs just before it. MusicBrainz
    identifies each seed song, **ListenBrainz** suggests popular songs by similar artists,
    **Deezer**'s artist radio adds more, and each suggestion is found on YouTube. All three
-   are free and need no key. YouTube's own "Mix" is the last resort.
+   are free and need no key. YouTube's own "Mix" of each seed song can be mixed in, used
+   only when the others run short (the default), or turned off. Each service has its own
+   switch under **Settings → Related songs**.
 4. **Download and normalize** every song once (yt-dlp → silence trimmed → loudness
    matched → Opus cache), so a show never stalls mid-air.
 5. **Produce the voice parts** (see "Radio sound" below): an opening jingle, the intro and
@@ -103,7 +105,7 @@ served as `/og.png`). The banners are rendered from `branding/banner.html`:
 | Frontend | React + TypeScript (Vite), served by nginx |
 | Backend | FastAPI (Python 3.12), APScheduler, WebSocket for live metadata |
 | Playlist metadata | YouTube Data API v3 (falls back to yt-dlp without a key) |
-| Recommendations | MusicBrainz + ListenBrainz + Deezer (falls back to YouTube Mix) |
+| Recommendations | MusicBrainz + ListenBrainz + Deezer + YouTube Mix (each can be switched off) |
 | Database | PostgreSQL 18 |
 | Radio automation | Liquidsoap 2.4 |
 | Streaming server | Icecast 2.4 (MP3 192 kbps) |

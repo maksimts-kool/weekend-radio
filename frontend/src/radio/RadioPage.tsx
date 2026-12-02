@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ActionIcon, Badge, Blockquote, Box, Button, Card, Center, Code, Container, CopyButton, Flex, Group, Image,
-  Loader, Paper, Progress, SimpleGrid, Slider, Stack, Text, Timeline, Title,
+  Loader, Paper, Progress, SimpleGrid, Slider, Stack, Text, Title,
 } from "@mantine/core";
 import type { Item, NowPayload, Section } from "../api";
 import { clock } from "../format";
 import { Cover } from "../Cover";
 import { KIND_COLOR } from "../theme";
-import { DAY_RU, dayMonthRu, minutesRu, periodRu, plural, timeRu } from "./ru";
+import { DAY_RU, dayMonthRu, minutesRu, plural, timeRu } from "./ru";
 import { useNowPlaying, useTick } from "./useNowPlaying";
+import "./timeline.css";
 
 const STREAM_PATH = "/stream";
 
@@ -72,7 +73,6 @@ function Header({ data }: { data: NowPayload }) {
         <Image src="/logo.png" alt="SBA" h={{ base: 44, sm: 64 }} w="auto" fit="contain" />
         <Box miw={0}>
           <Title order={2} fz={{ base: 20, sm: 26 }}>{data.station.name}</Title>
-          <Text c="dimmed" size="sm">Пятница · Суббота · Воскресенье</Text>
           <Text c="dimmed" size="sm" visibleFrom="xs">{data.station.tagline}</Text>
         </Box>
       </Group>
@@ -180,7 +180,6 @@ function NowPlaying({ data, now, player }: { data: NowPayload; now: number; play
   const sec = show.sections.find((s) => s.index === item.section);
   const isVoice = item.type === "announcement";
   const elapsed = Math.min(item.duration, Math.max(0, now - item.started_at));
-  const showEnd = show.started_at + show.total;
 
   return (
     <Card withBorder padding="xl">
@@ -200,7 +199,7 @@ function NowPlaying({ data, now, player }: { data: NowPayload; now: number; play
             <Badge variant="light" color={isVoice ? KIND_COLOR.voice : KIND_COLOR[sec?.kind ?? "playlist"]}>
               {isVoice ? (item.kind === "jingle" ? "Позывной" : "Голос эфира") : sec ? KIND_RU[sec.kind] : ""}
             </Badge>
-            <Text size="sm" c="dimmed">{isVoice ? data.station.name : sec?.subtitle}</Text>
+            {!isVoice && sec?.kind === "related" && <Text size="sm" c="dimmed">{sec.subtitle}</Text>}
           </Group>
           <Title order={1} style={{ overflowWrap: "anywhere" }}>
             {isVoice && item.kind === "jingle" ? data.station.name : item.title}
@@ -230,7 +229,6 @@ function NowPlaying({ data, now, player }: { data: NowPayload; now: number; play
               <Slider w={120} min={0} max={1} step={0.01} value={player.volume} onChange={player.setVolume}
                 label={null} aria-label="Громкость" />
             </Group>
-            <Text size="sm" c="dimmed" ml={{ sm: "auto" }}>Эфир до ~{timeRu(showEnd)}</Text>
           </Group>
           <Text size="sm" c="dimmed" mih={20}>{player.message}</Text>
         </Stack>
@@ -241,31 +239,67 @@ function NowPlaying({ data, now, player }: { data: NowPayload; now: number; play
 
 function ShowTimeline({ data, now }: { data: NowPayload; now: number }) {
   const show = data.show!;
-  const pos = now - show.started_at;
+  const pos = Math.max(0, now - show.started_at);
   const pl = show.playlist;
-  const active = show.sections.findIndex((s) => s.index === data.now?.section);
+  const secs = show.sections;
+  const left = Math.max(0, show.total - pos);
+  // Each section runs until the next one starts (announcements between them included).
+  const segEnd = (i: number) => (i + 1 < secs.length ? secs[i + 1].start : show.total);
   return (
     <Card withBorder padding="lg">
-      <Group justify="space-between" mb="md">
-        <Title order={4}>Сегодня в эфире</Title>
-        <Text size="sm" c="dimmed">
-          {[periodRu(pl.period), pl.name, minutesRu(show.total)].filter(Boolean).join(" · ")}
-        </Text>
+      <Group justify="space-between" align="flex-start" mb="lg" wrap="nowrap">
+        <Box miw={0}>
+          <Title order={4}>Сегодня в эфире</Title>
+          <Text size="sm" c="dimmed">
+            {[pl.name, minutesRu(show.total)].filter(Boolean).join(" · ")}
+          </Text>
+        </Box>
+        <Box ta="right" style={{ flex: "none" }}>
+          <Text size="xs" c="dimmed" tt="uppercase" fw={600}>До конца эфира</Text>
+          <Text fz={26} fw={700} ff="monospace" lh={1.2}>{clock(left)}</Text>
+        </Box>
       </Group>
-      <Progress value={Math.min(100, (pos / (show.total || 1)) * 100)} size="sm" mb="lg" transitionDuration={0} />
-      <Timeline active={active} bulletSize={16} lineWidth={2}>
-        {show.sections.map((s) => (
-          <Timeline.Item
-            key={s.index}
-            color={KIND_COLOR[s.kind]}
-            title={<Group gap="xs"><Text fw={600} size="sm">{KIND_RU[s.kind]}</Text><Text size="sm" c="dimmed">{minutesRu(s.duration)}</Text></Group>}
-          >
-            <Text size="sm" c="dimmed">
-              {s.subtitle} · {s.tracks} {plural(s.tracks, ["трек", "трека", "треков"])}
-            </Text>
-          </Timeline.Item>
-        ))}
-      </Timeline>
+      <Box>
+        {secs.map((s, i) => {
+          const end = segEnd(i);
+          const state = pos >= end ? "done" : pos >= s.start ? "active" : "next";
+          const fill = state === "done" ? 100 : state === "active" ? ((pos - s.start) / Math.max(1, end - s.start)) * 100 : 0;
+          const c = `var(--mantine-color-${KIND_COLOR[s.kind]}-6)`;
+          return (
+            <div key={s.index} className="tl-row" data-state={state} style={{ "--c": c } as React.CSSProperties}>
+              <div className="tl-rail">
+                <span className="tl-dot" data-state={state} />
+                <div className="tl-line"><div className="tl-fill" style={{ height: `${fill}%` }} /></div>
+              </div>
+              <div className="tl-body">
+                <Group justify="space-between" wrap="nowrap" gap="sm">
+                  <Group gap="xs" miw={0}>
+                    <Text fw={600} size="sm">{KIND_RU[s.kind]}</Text>
+                    <Text size="sm" c="dimmed">{minutesRu(end - s.start)}</Text>
+                  </Group>
+                  {state === "active" && (
+                    <Badge variant="light" color={KIND_COLOR[s.kind]} style={{ flex: "none" }}>
+                      Сейчас
+                    </Badge>
+                  )}
+                  {state === "next" && (
+                    <Text size="sm" c="dimmed" ff="monospace" style={{ flex: "none" }}>через {clock(s.start - pos)}</Text>
+                  )}
+                </Group>
+                <Text size="sm" c="dimmed">
+                  {s.kind === "related" && `${s.subtitle} · `}{s.tracks} {plural(s.tracks, ["трек", "трека", "треков"])}
+                </Text>
+              </div>
+            </div>
+          );
+        })}
+        <div className="tl-row" style={{ "--c": "var(--mantine-color-dark-2)" } as React.CSSProperties}>
+          <div className="tl-rail"><span className="tl-dot" data-state="end" /></div>
+          <div className="tl-body" style={{ paddingBottom: 0 }}>
+            <Text fw={600} size="sm">Конец эфира <Text span c="dimmed" fw={400}>~{timeRu(show.started_at + show.total)}</Text></Text>
+          </div>
+        </div>
+      </Box>
       {pl.rotating && (
         <Text size="sm" c="dimmed" mt="md">Сегодня {pl.track_count} из {pl.total_tracks} треков плейлиста</Text>
       )}
@@ -328,8 +362,6 @@ function OffAir({ data, now }: { data: NowPayload; now: number }) {
             <Text c="dimmed">
               <Text span fw={700} c="bright">{DAY_RU[n.day]}</Text>, {dayMonthRu(n.starts_at)}, в{" "}
               <Text span fw={700} c="bright">{timeRu(n.starts_at)}</Text>
-              {n.playlist_name && <> · <Text span fw={700} c="bright">{n.playlist_name}</Text></>}
-              {n.period && <> ({periodRu(n.period)})</>}
             </Text>
           </>
         )}
@@ -358,8 +390,8 @@ function Schedule({ data }: { data: NowPayload }) {
               </Group>
               <Text fz={26} fw={700} ff="monospace">{d.enabled && d.next_start ? timeRu(d.next_start) : "—"}</Text>
               <Text size="sm">{d.enabled ? d.playlist_name || "Плейлист скоро появится" : "Эфира нет"}</Text>
-              {d.enabled && d.period && (
-                <Text size="sm" c="dimmed">{periodRu(d.period)} · {minutesRu(d.duration_min * 60)}</Text>
+              {d.enabled && (
+                <Text size="sm" c="dimmed">{minutesRu(d.duration_min * 60)}</Text>
               )}
               {d.enabled && d.next_start && <Text size="xs" c="dimmed" mt="xs">Ближайший: {dayMonthRu(d.next_start)}</Text>}
             </Paper>

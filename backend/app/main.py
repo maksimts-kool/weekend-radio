@@ -36,7 +36,7 @@ async def lifespan(app: FastAPI):
         log.warning("YOUTUBE_API_KEY is not set: using yt-dlp for playlists and search")
     if config.MUSICBRAINZ_CONTACT == "self-hosted":
         log.warning("MUSICBRAINZ_CONTACT is not set: MusicBrainz may throttle lookups")
-    log.info("Related songs from %s", recommend.sources_summary())
+    log.info("Related songs from %s", recommend.sources_summary(await db.get_settings()))
     yield
     await station.shutdown()
     await net.close()
@@ -161,6 +161,7 @@ async def admin_state() -> dict:
     for d in schedule:
         when = datetime.fromisoformat(d["next_start"]) if d["next_start"] else now
         resolved[d["day"]] = rotation.resolve(days[d["day"]], library, when.date())
+    settings = await db.get_settings()
     shows = await db.list_shows(30)
     for s in shows:
         s["progress"] = station.progress.get(s["id"])
@@ -170,7 +171,7 @@ async def admin_state() -> dict:
         "engine": {"on_air": b.on_air, "show_id": b.show_id, "index": b.index, "title": b.stream_title,
                    "listeners": b.listeners, "peak_listeners": b.peak_listeners,
                    "liquidsoap": await liquidsoap.alive()},
-        "settings": await db.get_settings(),
+        "settings": settings,
         "defaults": {"templates": db.DEFAULT_TEMPLATES, "jingles": db.DEFAULT_JINGLES},
         "days": days,
         "resolved": resolved,
@@ -189,7 +190,7 @@ async def admin_state() -> dict:
         "integrations": {
             "youtube_api": bool(config.YOUTUBE_API_KEY),
             "musicbrainz_contact": config.MUSICBRAINZ_CONTACT != "self-hosted",
-            "recommendations": recommend.sources_summary(),
+            "recommendations": recommend.sources_summary(settings),
             "cookies": config.YTDLP_COOKIES.exists(),
         },
     }
@@ -214,8 +215,13 @@ async def put_settings(request: Request) -> dict:
             patch[key] = str(data[key]).strip()[:200]
     if "jingles" in data:
         patch["jingles"] = str(data["jingles"])[:4000]
-    if "music_bed" in data:
-        patch["music_bed"] = bool(data["music_bed"])
+    for key in ("music_bed", "related_listenbrainz", "related_deezer"):
+        if key in data:
+            patch[key] = bool(data[key])
+    if "related_youtube_mix" in data:
+        if data["related_youtube_mix"] not in recommend.YOUTUBE_MIX_MODES:
+            raise HTTPException(400, "YouTube Mix must be off, fallback or always")
+        patch["related_youtube_mix"] = data["related_youtube_mix"]
     if "jingle_music" in data:
         patch["jingle_music"] = "generated" if data["jingle_music"] == "generated" else "songs"
     if "station_name" in patch and not patch["station_name"]:

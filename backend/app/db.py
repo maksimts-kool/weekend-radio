@@ -68,6 +68,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "jingle_music": "songs",  # songs = ride on hooks of tonight's songs; generated = synth backing
     "jingles": DEFAULT_JINGLES,
     "prep_lead_minutes": 180,
+    # Which services suggest related songs.
+    "related_listenbrainz": True,
+    "related_deezer": True,
+    "related_youtube_mix": "fallback",  # off | fallback (only when the others run short) | always
     "related_max_per_artist": 2,
     "related_min_seconds": 90,
     "related_max_seconds": 480,
@@ -133,7 +137,7 @@ CREATE TABLE IF NOT EXISTS plays (
 );
 CREATE INDEX IF NOT EXISTS plays_video ON plays (video_id, played_at);
 CREATE TABLE IF NOT EXISTS lookup_cache (
-    kind       TEXT NOT NULL,               -- musicbrainz2 | listenbrainz | deezer | ytsearch
+    kind       TEXT NOT NULL,               -- musicbrainz2 | listenbrainz | deezer | ytsearch | ytmix
     key        TEXT NOT NULL,
     value      JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),

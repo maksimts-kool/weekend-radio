@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
-  AppShell, Badge, Burger, Button, Center, Code, Group, Image, Loader, NavLink, Paper, PasswordInput, Stack, Text, Title,
+  AppShell, Burger, Button, Center, Code, Group, Image, Loader, NavLink, Paper, PasswordInput, Stack, Text, Title,
 } from "@mantine/core";
 import { useDisclosure, useMediaQuery } from "@mantine/hooks";
 import { ModalsProvider } from "@mantine/modals";
@@ -13,6 +13,7 @@ import { LogPane } from "./LogPane";
 import { PlaylistsPane } from "./PlaylistsPane";
 import { SchedulePane } from "./SchedulePane";
 import { SettingsPane } from "./SettingsPane";
+import { StatusCard } from "./StatusCard";
 import { ShowsPane } from "./ShowsPane";
 
 const PANES = [
@@ -33,7 +34,7 @@ const paneFromHash = (): PaneId => {
 export function AdminApp() {
   return (
     <ModalsProvider>
-      <Notifications position="bottom-right" />
+      <Notifications position="top-right" />
       <Admin />
     </ModalsProvider>
   );
@@ -104,7 +105,6 @@ function Admin() {
   if (!ctx || !state) return <Center h="60vh"><Loader /></Center>;
 
   const Pane = PANES.find((p) => p.id === pane)!.el;
-  const onAir = state.engine.on_air;
   const brand = (
     <Group gap="sm" wrap="nowrap">
       <Image src="/logo.png" alt="" h={36} w={30} fit="contain" />
@@ -124,7 +124,7 @@ function Admin() {
         transitionDuration={0}
       >
         <AppShell.Header>
-          <Group h="100%" px="md" justify="space-between">
+          <Group h="100%" px="md" justify="space-between" wrap="nowrap">
             {brand}
             <Burger opened={navOpen} onClick={nav.toggle} size="sm" aria-label="Menu" />
           </Group>
@@ -139,7 +139,6 @@ function Admin() {
                 href={`#${p.id}`}
                 label={p.label}
                 active={pane === p.id}
-                rightSection={p.id === "live" && onAir ? <Badge size="xs" color="red">On air</Badge> : null}
               />
             ))}
           </AppShell.Section>
@@ -156,9 +155,10 @@ function Admin() {
           </AppShell.Section>
         </AppShell.Navbar>
 
-        <AppShell.Main maw={1200}>
+        <AppShell.Main maw={1200} pb={140}>
           <Pane />
         </AppShell.Main>
+        <StatusCard brief={pane === "live"} />
       </AppShell>
     </Ctx.Provider>
   );

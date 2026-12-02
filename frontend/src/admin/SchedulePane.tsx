@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  Button, Card, Checkbox, Group, NumberInput, Paper, Select, SimpleGrid, Stack, Switch, Text, TextInput, Title,
+  Button, Card, Checkbox, Divider, Group, NumberInput, Paper, Select, SimpleGrid, Stack, Switch, Text, TextInput, Title,
 } from "@mantine/core";
 import { api, DAY_LABEL, DAYS, type DayConfig, type DayName } from "../api";
 import { dateTimeOf } from "../format";
@@ -16,6 +16,10 @@ export function SchedulePane() {
       <PaneHeader title="Schedule">
         <Text size="sm" c="dimmed">Times are in {state.timezone}</Text>
       </PaneHeader>
+      <Text size="sm" c="dimmed" mt={-8}>
+        Shorter playlists are filled with related songs: the show alternates playlist and related sections of even
+        length. Sections sets how many of each.
+      </Text>
       <SimpleGrid cols={{ base: 1, md: 2, xl: 3 }} spacing="lg">
         {DAYS.map((d) => <DayCard key={d} day={d} />)}
       </SimpleGrid>
@@ -44,33 +48,40 @@ function DayCard({ day }: { day: DayName }) {
 
   return (
     <Card withBorder padding="lg">
-      <Stack gap="sm">
-        <Group justify="space-between">
+      <Stack gap="md" h="100%">
+        <Group justify="space-between" wrap="nowrap">
           <Title order={3}>{DAY_LABEL[day]}</Title>
           <Switch checked={form.enabled} onChange={(e) => set("enabled", e.currentTarget.checked)}
             label={form.enabled ? "On air" : "Off"} labelPosition="left" />
         </Group>
 
-        <Paper bg="dark.6" p="sm">
-          <Text size="xs" c="dimmed">{form.enabled && next ? `Next show: ${dateTimeOf(next)}` : "No show"}</Text>
+        <Paper bg="dark.6" px="sm" py="xs" radius="sm">
+          <Text size="xs" c="dimmed">{form.enabled && next ? `Next show: ${dateTimeOf(next)}` : "No show scheduled"}</Text>
           {res ? (
-            <>
-              <Text fw={600} size="sm">{res.name || "Playlist"}</Text>
-              <Text size="sm" c="dimmed">{res.period_label}</Text>
-            </>
+            <Text size="sm" fw={600} truncate>
+              {res.name || "Playlist"} <Text span size="sm" fw={400} c="dimmed">· {res.period_label}</Text>
+            </Text>
           ) : (
             <Text size="sm" c="dimmed">No playlist yet. Add one on the Playlists page.</Text>
           )}
           {res?.note && <Text size="xs" c="yellow" mt={4}>{res.note}</Text>}
         </Paper>
 
-        <SimpleGrid cols={3} spacing="xs">
-          <TextInput label="Start" type="time" value={form.start_time} onChange={(e) => set("start_time", e.currentTarget.value)} />
-          <NumberInput label="Length (min)" min={10} max={360} value={form.duration_min}
+        <SimpleGrid cols={2} spacing="sm" verticalSpacing="sm">
+          <TextInput label="Start" type="time" value={form.start_time}
+            onChange={(e) => set("start_time", e.currentTarget.value)} />
+          <NumberInput label="Length, min" min={10} max={360} step={10} value={form.duration_min}
             onChange={(v) => set("duration_min", toNumber(v, form.duration_min))} />
           <NumberInput label="Sections" min={1} max={8} value={form.sections}
             title="How many playlist ↔ related blocks the show alternates between"
             onChange={(v) => set("sections", toNumber(v, form.sections))} />
+          <Select label="Long playlist" allowDeselect={false} value={form.long_playlist}
+            title="When the playlist is longer than the show"
+            onChange={(v) => v && set("long_playlist", v as DayConfig["long_playlist"])}
+            data={[
+              { value: "rotate", label: "Fit the show" },
+              { value: "all", label: "Play all songs" },
+            ]} />
         </SimpleGrid>
 
         <Select label="Playlist" allowDeselect={false}
@@ -89,25 +100,19 @@ function DayCard({ day }: { day: DayName }) {
             onChange={(e) => set("playlist_url", e.currentTarget.value)} />
         )}
 
-        <Select label="When the playlist is longer than the show" allowDeselect={false} value={form.long_playlist}
-          onChange={(v) => v && set("long_playlist", v as DayConfig["long_playlist"])}
-          data={[
-            { value: "rotate", label: "Fit the show (rotate songs weekly)" },
-            { value: "all", label: "Play every song (runs longer)" },
-          ]} />
         <Checkbox label="Shuffle playlist order" checked={form.shuffle}
           onChange={(e) => set("shuffle", e.currentTarget.checked)} />
-        <Text size="xs" c="dimmed">
-          Shorter playlists are filled with related songs: the show alternates playlist and related sections of even length.
-        </Text>
 
-        <Group>
-          <Button onClick={save} disabled={!dirty} loading={busy}>Save</Button>
-          <Button variant="default" disabled={busy || !res}
-            onClick={() => run(() => api("/api/admin/shows/prepare", { body: { day } }), `Preparing the next ${DAY_LABEL[day]} show`)}>
-            Prepare next show
-          </Button>
-        </Group>
+        <Stack gap="md" mt="auto">
+          <Divider />
+          <Group justify="space-between">
+            <Button variant="default" disabled={busy || !res}
+              onClick={() => run(() => api("/api/admin/shows/prepare", { body: { day } }), `Preparing the next ${DAY_LABEL[day]} show`)}>
+              Prepare next show
+            </Button>
+            <Button onClick={save} disabled={!dirty} loading={busy}>Save</Button>
+          </Group>
+        </Stack>
       </Stack>
     </Card>
   );

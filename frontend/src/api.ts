@@ -100,6 +100,9 @@ export interface Settings {
   jingle_music: "songs" | "generated";
   jingles: string;
   prep_lead_minutes: number;
+  related_listenbrainz: boolean;
+  related_deezer: boolean;
+  related_youtube_mix: "off" | "fallback" | "always";
   related_max_per_artist: number;
   related_min_seconds: number;
   related_max_seconds: number;
