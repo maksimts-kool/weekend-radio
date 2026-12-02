@@ -1,0 +1,176 @@
+# SBA Weekend Radio
+
+A self-hosted **Russian-language** internet radio station that is **on air only on Friday,
+Saturday and Sunday**, for about two hours a night. It plays your YouTube Music playlists,
+fills short ones with related songs, and sounds like real radio: a Russian announcer talks
+over a music bed between sections, and produced station-ID jingles play between songs.
+
+- **Public radio page** (Russian): branded banner, now playing with artwork, show
+  timeline, up next, listener count, and a countdown plus weekly schedule while off air.
+- **Control panel** (`/admin`, English): live controls, a two-month playlist library, the
+  weekly schedule, every show's full timeline with audio previews, voice/sound/scripts, and
+  a live log.
+
+## How the playlists rotate
+
+Each two-month period has one playlist:
+
+| Day | Plays | Today (Dec 2026) | From January 2027 |
+|---|---|---|---|
+| Friday | current period | Nov–Dec 2026 | Jan–Feb 2027 |
+| Saturday | previous period | Sep–Oct 2026 | Nov–Dec 2026 |
+| Sunday | two periods back | Jul–Aug 2026 | Sep–Oct 2026 |
+
+When a new period starts, add its playlist on **Playlists**. Every day then moves down one
+step automatically. Until you add it, the newest playlist you have still counts as
+"current", so nothing breaks in early January.
+
+## How a show is built
+
+A show is built 3 hours before air time (configurable):
+
+1. **Read the playlist** for that day from the library.
+2. **Too long?** Songs rotate: the show fits about 2 hours and picks songs that **never aired
+   or aired longest ago**, keeping playlist order. Over a few weeks every song gets played.
+   You can switch a day to "play every song" instead.
+3. **Too short?** Related songs fill the gap, and the show alternates in **even sections**:
+
+   ```
+   Intro ─ Playlist 1 ─ Related 1 ─ Playlist 2 ─ Related 2 ─ Playlist 3 ─ Related 3 ─ Outro
+   ```
+
+   Each related section is inspired by the playlist songs just before it. MusicBrainz
+   identifies each seed song, **ListenBrainz** suggests popular songs by similar artists,
+   **Deezer**'s artist radio adds more, and each suggestion is found on YouTube. All three
+   are free and need no key. YouTube's own "Mix" is the last resort.
+4. **Download and normalize** every song once (yt-dlp → silence trimmed → loudness
+   matched → Opus cache), so a show never stalls mid-air.
+5. **Produce the voice parts** (see "Radio sound" below): an opening jingle, the intro and
+   section announcements over a music bed, a jingle after every few songs, and the outro.
+
+At air time the API pushes the whole timeline to Liquidsoap. Liquidsoap crossfades it into
+Icecast, and every listener hears the same thing at the same time. If the server restarts
+mid-show, the show picks up again at the right point.
+
+## Radio sound
+
+Built locally from the voice, generated effects and your own songs, with no extra downloads:
+
+| Element | What it is |
+|---|---|
+| **Voice** | Piper TTS, Russian voice *Dmitri* (also Ruslan, Denis, Irina). It reads English song names with English pronunciation. |
+| **Announcements** | The voice runs through radio processing (EQ, compression, a little room) over an instrumental **music bed** (112 BPM, A minor) that ducks under the voice. |
+| **Jingles** | Station IDs ("Пятница, суббота, воскресенье — Эс-Би-Эй Уикенд Радио!") riding on the **hook of a song from that night's playlist** (a different song each time, found as the loudest stretch after the intro): the pre-chorus plays filtered under a riser (whoosh + snare roll), the chorus drops in with an impact and sub drop, the deeper, punchier voice (chorus effect, slap echo, trailing echo) sits on top while the song ducks, then the song swells back and fades. One opens every show, then one after every 4 songs (configurable). A fully generated backing is available in Settings. |
+
+Scripts, jingle texts, how the announcer pronounces the station name, the voice, the bed
+and the jingle frequency are all editable on **Settings** in the control panel.
+
+**Use your own sound:** copy files into the data volume and they replace the generated ones:
+
+```bash
+docker compose cp bed.mp3 api:/data/assets/bed.mp3          # music bed under announcements
+docker compose exec api mkdir -p /data/assets/jingles
+docker compose cp my-jingle.mp3 api:/data/assets/jingles/    # finished jingles, rotated
+```
+
+Listen to examples in `branding/samples/`.
+
+## Branding
+
+`branding/` holds the SBA logo (original + transparent cut-out), an app icon, and banners
+for social media and link previews (`banner-1500x500.png`, `banner-1200x630.png`, also
+served as `/og.png`). The banners are rendered from `branding/banner.html`:
+
+```bash
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --hide-scrollbars \
+  --window-size=1500,500 --screenshot="$PWD/branding/banner-1500x500.png" \
+  "file://$PWD/branding/banner.html?w=1500&h=500"
+```
+
+## Architecture
+
+```
+            ┌───────────── web (nginx) :8080 ─────────────┐
+ browser ──►│  /            React + TypeScript app        │
+            │  /admin       control panel                 │
+            │  /api, /ws ─► api (FastAPI) ────────────────┼─► db (PostgreSQL)
+            │  /stream ──► icecast ◄── liquidsoap ◄───────┤   telnet: queue, skip
+            └─────────────────────────────────────────────┘   HTTP: "track started"
+```
+
+| Part | Tech |
+|---|---|
+| Frontend | React + TypeScript (Vite), served by nginx |
+| Backend | FastAPI (Python 3.12), APScheduler, WebSocket for live metadata |
+| Playlist metadata | YouTube Data API v3 (falls back to yt-dlp without a key) |
+| Recommendations | MusicBrainz + ListenBrainz + Deezer (falls back to YouTube Mix) |
+| Database | PostgreSQL 18 |
+| Radio automation | Liquidsoap 2.4 |
+| Streaming server | Icecast 2.4 (MP3 192 kbps) |
+| Audio | yt-dlp (+ Deno), FFmpeg, Piper TTS (Russian), numpy-generated music bed and jingle effects |
+| Deployment | Docker Compose (5 services) |
+
+## Quick start
+
+```bash
+cp .env.example .env        # then edit the passwords
+docker compose up -d --build
+```
+
+- Radio: <http://localhost:8080>
+- Control panel: <http://localhost:8080/admin> (password: `ADMIN_PASSWORD` from `.env`)
+- Stream for VLC, other apps or smart speakers: `http://localhost:8080/stream`
+
+First steps in the control panel:
+
+1. **Playlists**: paste a YouTube Music playlist link for each two-month period. Or put
+   them in `config/playlists.json` before the first start (see `config/README.md`).
+2. **Schedule**: check the start times (default Fri 20:00, Sat 20:00, Sun 18:00) and the
+   length (120 min).
+3. **Live → Go live now** with a short length (e.g. 8 min) to hear a test show.
+
+Playlists must be **public or unlisted**.
+
+## Configuration (`.env`)
+
+| Variable | |
+|---|---|
+| `ADMIN_PASSWORD` | Control panel password |
+| `POSTGRES_PASSWORD`, `ICECAST_SOURCE_PASSWORD`, `ICECAST_ADMIN_PASSWORD`, `INTERNAL_TOKEN` | Internal secrets; any long random strings |
+| `YOUTUBE_API_KEY` | Optional. [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com) key; the free quota (10,000 units/day) is plenty |
+| `MUSICBRAINZ_CONTACT` | Your email or website; MusicBrainz asks API clients to identify themselves and throttles anonymous ones |
+| `TZ` | Station timezone (default `Europe/Tallinn`) |
+| `HTTP_PORT` | Port for the website and stream (default 8080) |
+
+Everything else (station name, voice, scripts, timing, related-song rules) is in the
+control panel.
+
+## Operating it
+
+- **Update yt-dlp**: it updates itself on every API start (`YTDLP_AUTO_UPDATE=true`).
+  If downloads start failing, run `docker compose restart api`.
+- **"Sign in to confirm you're not a bot"**: YouTube sometimes blocks server IPs. Export
+  your YouTube cookies to `config/cookies.txt` (Netscape format) and restart the API.
+- **Icecast admin**: uncomment the `ports` of the `icecast` service, then open
+  `http://localhost:8000/admin/`.
+- **HTTPS**: put a reverse proxy (Caddy, Traefik, Cloudflare Tunnel…) in front of port
+  8080. The stream, API and WebSocket all go through that one port.
+- **Backups**: the `pgdata` volume holds settings, the library, show history and the
+  song-rotation history. The `radio-data` volume is cache; it can be rebuilt.
+
+## Development
+
+```bash
+# backend unit tests (planner, rotation, matching)
+docker compose run --rm --no-deps --entrypoint sh api -c "pip install --user -q pytest && python -m pytest -q tests"
+
+# frontend with hot reload against the running stack
+cd frontend && npm install && npm run dev      # http://localhost:5173
+```
+
+## A note on rights
+
+Rebroadcasting music publicly usually needs a licence from your local collecting society
+(in Estonia: EAÜ / EFÜ), and downloading from YouTube is against YouTube's terms of
+service. Fine for a private or friends-and-family station; check before you make it
+public.

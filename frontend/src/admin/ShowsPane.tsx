@@ -1,0 +1,182 @@
+import { useEffect, useRef, useState } from "react";
+import { ActionIcon, Alert, Badge, Button, Card, Group, Loader, Modal, Stack, Table, Text } from "@mantine/core";
+import { api, DAY_LABEL, type Show, type ShowSummary } from "../api";
+import { clock, dateTimeOf, minutes } from "../format";
+import { KIND_COLOR, STATUS_COLOR } from "../theme";
+import { confirmThen, useAdmin } from "./ctx";
+import { PaneHeader } from "./ui";
+
+const VIA_LABEL: Record<string, string> = {
+  listenbrainz: "ListenBrainz",
+  deezer: "Deezer",
+  "youtube-mix": "YouTube Mix",
+};
+
+export function ShowsPane() {
+  const { state, run } = useAdmin();
+  const [open, setOpen] = useState<string | null>(null);
+
+  return (
+    <Stack gap="lg">
+      <PaneHeader title="Shows" />
+      <Card withBorder padding="lg">
+        {state.shows.length === 0 ? (
+          <Text c="dimmed">
+            No shows yet. Shows are created automatically a few hours before air time, or use
+            "Prepare next show" on the Schedule page.
+          </Text>
+        ) : (
+          <Table.ScrollContainer minWidth={760}>
+            <Table highlightOnHover verticalSpacing="sm">
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>Start</Table.Th><Table.Th>Day</Table.Th><Table.Th>Playlist</Table.Th>
+                  <Table.Th>Status</Table.Th><Table.Th>Length</Table.Th><Table.Th />
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {state.shows.map((s) => <ShowRow key={s.id} show={s} onOpen={() => setOpen(s.id)} />)}
+              </Table.Tbody>
+            </Table>
+          </Table.ScrollContainer>
+        )}
+      </Card>
+      {open && <TimelineModal id={open} onClose={() => setOpen(null)} onAir={() => {
+        run(() => api(`/api/admin/shows/${open}/air`, { body: {} }), "On air");
+        setOpen(null);
+      }} />}
+    </Stack>
+  );
+}
+
+function ShowRow({ show: s, onOpen }: { show: ShowSummary; onOpen: () => void }) {
+  const { run, state } = useAdmin();
+  const busy = s.status === "preparing" || s.status === "live";
+  const canAir = !state.engine.on_air && ["ready", "done", "stopped", "missed"].includes(s.status) && !!s.total;
+  return (
+    <Table.Tr>
+      <Table.Td>
+        {dateTimeOf(s.scheduled_start)}
+        {s.manual && <Text span size="xs" c="dimmed"> · manual</Text>}
+      </Table.Td>
+      <Table.Td>{DAY_LABEL[s.day]}</Table.Td>
+      <Table.Td>
+        {s.playlist_name ?? <Text span c="dimmed">–</Text>}
+        {s.period_label && <Text size="xs" c="dimmed">{s.period_label}</Text>}
+      </Table.Td>
+      <Table.Td>
+        <Badge variant="light" color={STATUS_COLOR[s.status]}>{s.status}</Badge>
+        {s.progress && <Text size="xs" c="dimmed">{s.progress.stage} {s.progress.done}/{s.progress.total}</Text>}
+        {s.error && <Text size="xs" c="red" maw={420}>{s.error}</Text>}
+      </Table.Td>
+      <Table.Td>{s.total ? minutes(s.total) : "–"}</Table.Td>
+      <Table.Td>
+        <Group gap={6} justify="flex-end" wrap="nowrap">
+          {s.total ? <Button size="xs" variant="default" onClick={onOpen}>Timeline</Button> : null}
+          {canAir && (
+            <Button size="xs" variant="default" onClick={() => confirmThen("Put this show on air now?", "Air now",
+              () => run(() => api(`/api/admin/shows/${s.id}/air`, { body: {} }), "On air"), false)}>
+              Air now
+            </Button>
+          )}
+          {!busy && (
+            <Button size="xs" variant="default"
+              onClick={() => run(() => api(`/api/admin/shows/${s.id}/rebuild`, { body: {} }), "Rebuilding…")}>
+              Rebuild
+            </Button>
+          )}
+          <Button size="xs" color="red" variant="light" onClick={() => confirmThen(
+            `Delete ${s.id}?${s.status === "live" ? " This also stops the broadcast." : ""}`, "Delete",
+            () => run(() => api(`/api/admin/shows/${s.id}`, { method: "DELETE" }), "Deleted"),
+          )}>
+            Delete
+          </Button>
+        </Group>
+      </Table.Td>
+    </Table.Tr>
+  );
+}
+
+function TimelineModal({ id, onClose, onAir }: { id: string; onClose: () => void; onAir: () => void }) {
+  const { toast, state } = useAdmin();
+  const [show, setShow] = useState<Show | null>(null);
+  const audio = useRef<HTMLAudioElement>(null);
+  const [playingFile, setPlayingFile] = useState<string | null>(null);
+
+  useEffect(() => {
+    api<Show>(`/api/admin/shows/${id}`).then(setShow).catch((e) => toast(String(e.message ?? e), "error"));
+  }, [id, toast]);
+
+  const preview = (file?: string) => {
+    const a = audio.current;
+    if (!a || !file) return;
+    if (playingFile === file) {
+      a.pause();
+      setPlayingFile(null);
+      return;
+    }
+    a.src = `/api/admin/media?path=${encodeURIComponent(file)}`;
+    a.play().catch(() => toast("Could not play preview", "error"));
+    setPlayingFile(file);
+  };
+
+  const tl = show?.timeline;
+  const liveIndex = state.engine.on_air && state.engine.show_id === id ? state.engine.index : -1;
+
+  return (
+    <Modal opened onClose={onClose} size="xl" transitionProps={{ duration: 0 }}
+      title={
+        <div>
+          <Text fw={700}>{tl ? `${DAY_LABEL[tl.day]} · ${tl.playlist.name}` : id}</Text>
+          {tl && (
+            <Text size="sm" c="dimmed">
+              {tl.playlist.period_label} · {minutes(tl.total)} of {minutes(tl.target)} ·{" "}
+              {tl.items.filter((i) => i.type === "track").length} songs ·{" "}
+              {tl.mode === "mixed" ? "playlist + related" : "playlist only"}
+            </Text>
+          )}
+        </div>
+      }>
+      <Stack gap="sm">
+        {tl && !state.engine.on_air && <Button size="xs" variant="default" w="fit-content" onClick={onAir}>Air now</Button>}
+        {tl?.warnings.map((w) => <Alert key={w} color="yellow" variant="light" p="xs">{w}</Alert>)}
+        {!tl && <Loader size="sm" />}
+        {tl?.sections.map((sec) => (
+          <div key={sec.index}>
+            <Group gap="sm" mt="sm" mb={4}>
+              <Badge variant="light" color={KIND_COLOR[sec.kind]}>{sec.kind === "related" ? "Related" : "Playlist"}</Badge>
+              <Text fw={600}>{sec.subtitle}</Text>
+              <Text size="sm" c="dimmed">{sec.tracks} songs · {minutes(sec.duration)}</Text>
+            </Group>
+            <Table striped verticalSpacing={4}>
+              <Table.Tbody>
+                {tl.items.map((it, idx) => it.section !== sec.index ? null : (
+                  <Table.Tr key={idx} bg={idx === liveIndex ? "var(--mantine-primary-color-light)" : undefined}>
+                    <Table.Td w={64}><Text size="xs" c="dimmed" ff="monospace">{clock(it.start)}</Text></Table.Td>
+                    <Table.Td>
+                      {it.type === "announcement" ? (
+                        <Text size="sm" fs="italic" c="grape.2">🎙 {it.text}</Text>
+                      ) : (
+                        <Text size="sm">
+                          {it.title} <Text span c="dimmed">· {it.artist}</Text>
+                          {it.via && <Text span size="xs" c="dimmed"> · via {VIA_LABEL[it.via] ?? it.via}</Text>}
+                        </Text>
+                      )}
+                    </Table.Td>
+                    <Table.Td w={60}><Text size="xs" c="dimmed">{clock(it.duration)}</Text></Table.Td>
+                    <Table.Td w={40}>
+                      <ActionIcon variant="subtle" onClick={() => preview(it.file)} aria-label="Preview">
+                        {playingFile === it.file ? "■" : "▶"}
+                      </ActionIcon>
+                    </Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          </div>
+        ))}
+      </Stack>
+      <audio ref={audio} onEnded={() => setPlayingFile(null)} hidden />
+    </Modal>
+  );
+}

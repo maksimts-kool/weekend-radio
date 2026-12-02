@@ -1,0 +1,189 @@
+"""Broadcast state: what's on air right now, driven by Liquidsoap's track-change callbacks."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Awaitable, Callable
+
+from fastapi import WebSocket
+
+from . import config
+from .liquidsoap import Liquidsoap, LiquidsoapError
+from .net import client
+
+log = logging.getLogger("radio.broadcast")
+
+
+class Hub:
+    """Connected WebSocket clients (public page and control panel)."""
+
+    def __init__(self) -> None:
+        self.clients: set[WebSocket] = set()
+
+    async def send_all(self, payload: dict) -> None:
+        dead = []
+        for ws in list(self.clients):
+            try:
+                await asyncio.wait_for(ws.send_json(payload), 5)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.clients.discard(ws)
+
+
+class Broadcaster:
+    def __init__(self, ls: Liquidsoap) -> None:
+        self.ls = ls
+        self.on_air = False
+        self.show_id: str | None = None
+        self.timeline: dict | None = None
+        self.index = -1
+        self.item_started = 0.0  # wall clock, seconds
+        self.show_started = 0.0
+        self.listeners = 0
+        self.peak_listeners = 0
+        self._ended_at_index: int | None = None
+        # set by Station
+        self.on_item: Callable[[str, dict], Awaitable[None]] | None = None
+        self.on_end: Callable[[str, bool], Awaitable[None]] | None = None
+        self.notify: Callable[[], Awaitable[None]] | None = None
+
+    # ---------------------------------------------------------------- queries
+
+    def current_item(self) -> dict | None:
+        if not self.on_air or not self.timeline:
+            return None
+        items = self.timeline["items"]
+        return items[self.index] if 0 <= self.index < len(items) else None
+
+    @property
+    def stream_title(self) -> str:
+        item = self.current_item()
+        if not item:
+            return ""
+        return f"{item['artist']} - {item['title']}" if item["type"] == "track" else item["title"]
+
+    # ---------------------------------------------------------------- control
+
+    async def start(self, show_id: str, timeline: dict, offset: float = 0.0) -> None:
+        items = timeline["items"]
+        start_i, seek, t = len(items), 0.0, 0.0
+        for i, it in enumerate(items):
+            if offset < t + float(it["duration"]):
+                start_i, seek = i, max(0.0, offset - t)
+                break
+            t += float(it["duration"])
+        if start_i >= len(items):
+            raise LiquidsoapError("That offset is past the end of the show")
+
+        uris = []
+        for i in range(start_i, len(items)):
+            it = items[i]
+            uris.append(self.ls.request_uri(
+                str(config.DATA_DIR / it["file"]),
+                {
+                    "wr_show": show_id,
+                    "wr_index": i,
+                    "title": it["title"],
+                    "artist": it["artist"],
+                    "liq_cue_in": f"{seek:.2f}" if (i == start_i and seek > 1) else None,
+                },
+            ))
+        await self.ls.flush_and_skip()
+        await self.ls.push_many(uris)
+        now = time.time()
+        self.show_id, self.timeline, self.on_air = show_id, timeline, True
+        self.index, self.item_started = start_i, now - seek
+        self.show_started = now - offset
+        self.peak_listeners = self.listeners
+        self._ended_at_index = None
+        log.info("ON AIR: %s (%d items queued, starting at item %d, %.0fs in)", show_id, len(uris), start_i + 1, offset)
+        await self._notify()
+
+    async def skip(self) -> None:
+        await self.ls.skip()
+
+    async def stop(self) -> None:
+        if not self.on_air:
+            return
+        try:
+            await self.ls.flush_and_skip()
+        except LiquidsoapError as exc:
+            log.warning("Stop: %s", exc)
+        await self._finish(completed=False)
+
+    async def _finish(self, completed: bool) -> None:
+        if not self.on_air:
+            return
+        sid = self.show_id
+        self.on_air = False
+        self.index = -1
+        log.info("OFF AIR: %s (%s)", sid, "finished" if completed else "stopped")
+        if self.on_end and sid:
+            await self.on_end(sid, completed)
+        await self._notify()
+
+    async def _notify(self) -> None:
+        if self.notify:
+            try:
+                await self.notify()
+            except Exception:
+                log.exception("notify failed")
+
+    # ---------------------------------------------------------------- callbacks & watchdog
+
+    async def track_started(self, show_id: str, index: int, cue_in: float) -> None:
+        """Called (via HTTP) by Liquidsoap when it starts playing one of our items."""
+        if not self.on_air or show_id != self.show_id or not self.timeline:
+            return
+        items = self.timeline["items"]
+        if not 0 <= index < len(items):
+            return
+        self.index = index
+        self.item_started = time.time() - cue_in
+        item = items[index]
+        log.info("Now playing %d/%d: %s", index + 1, len(items), self.stream_title)
+        if self.on_item:
+            await self.on_item(show_id, item)
+        await self._notify()
+
+    async def watchdog(self) -> None:
+        """Ends the show when the last item has finished (Liquidsoap then stops the stream)."""
+        if not self.on_air or not self.timeline:
+            return
+        items = self.timeline["items"]
+        item = self.current_item()
+        if item is None:
+            return
+        now = time.time()
+        item_end = self.item_started + float(item["duration"])
+        if self.index == len(items) - 1 and now > item_end + 2:
+            await self._finish(completed=True)
+            return
+        # Safety net: queue empty long after the expected end (e.g. missed callbacks).
+        expected_end = self.show_started + float(self.timeline["total"])
+        if now > expected_end + 120:
+            try:
+                if not await self.ls.queue():
+                    await self._finish(completed=True)
+            except LiquidsoapError:
+                pass
+
+    async def poll_listeners(self) -> None:
+        count = 0
+        try:
+            r = await client().get(f"{config.ICECAST_URL}/status-json.xsl", timeout=5)
+            sources = r.json().get("icestats", {}).get("source") or []
+            if isinstance(sources, dict):
+                sources = [sources]
+            for src in sources:
+                if str(src.get("listenurl", "")).endswith("/" + config.ICECAST_MOUNT):
+                    count = int(src.get("listeners") or 0)
+        except Exception:
+            return
+        if count != self.listeners:
+            self.listeners = count
+            self.peak_listeners = max(self.peak_listeners, count)
+            await self._notify()

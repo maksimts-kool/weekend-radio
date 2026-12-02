@@ -1,0 +1,387 @@
+"""The station: APScheduler jobs that prepare shows ahead of time and put them on air."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from datetime import datetime, timedelta
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
+from apscheduler.triggers.interval import IntervalTrigger
+
+from . import config, db, media, rotation
+from .broadcast import Broadcaster, Hub
+from .liquidsoap import LiquidsoapError, liquidsoap
+from .schedule import DAY_NAMES, Occurrence, current_or_next, occurrences, show_id as make_show_id
+from .showbuilder import BuildError, build_show
+
+log = logging.getLogger("radio.station")
+
+LATE_START_LIMIT = 15 * 60  # starting later than this joins the show in progress instead
+
+
+class Station:
+    def __init__(self) -> None:
+        self.hub = Hub()
+        self.broadcast = Broadcaster(liquidsoap)
+        self.broadcast.on_item = self._on_item
+        self.broadcast.on_end = self._on_show_end
+        self.broadcast.notify = self.publish
+        self.scheduler = AsyncIOScheduler(
+            timezone=config.TZ,
+            job_defaults={"coalesce": True, "max_instances": 1, "misfire_grace_time": 600},
+        )
+        self.prep_tasks: dict[str, asyncio.Task] = {}
+        self.progress: dict[str, dict] = {}
+        self.go_live_after_prep: set[str] = set()
+
+    def now(self) -> datetime:
+        return datetime.now(config.TZ)
+
+    # ---------------------------------------------------------------- lifecycle
+
+    async def start(self) -> None:
+        if await self._seed_library():
+            log.info("Imported playlists from %s", config.PLAYLIST_SEED)
+        # After a restart: unfinished preparations start over; a show that was live goes
+        # back to "ready" (keeping started_at) so sync() rejoins it at the right point.
+        for show in await db.shows_with_status("preparing", "planned"):
+            if show["manual"]:  # a "Go live now" that a restart interrupted: don't leave it hanging
+                await db.update_show(show["id"], status="stopped", error="Interrupted by a server restart")
+            else:
+                await db.update_show(show["id"], status="planned")
+        for show in await db.shows_with_status("live"):
+            await db.update_show(show["id"], status="stopped" if show["manual"] else "ready")
+        try:
+            await liquidsoap.flush_and_skip()  # start from a clean queue
+        except LiquidsoapError as exc:
+            log.warning("%s (will retry when a show starts)", exc)
+
+        s = self.scheduler
+        s.add_job(self.sync, IntervalTrigger(seconds=30), id="sync", next_run_time=self.now())
+        s.add_job(self.broadcast.watchdog, IntervalTrigger(seconds=3), id="watchdog")
+        s.add_job(self.broadcast.poll_listeners, IntervalTrigger(seconds=10), id="listeners")
+        s.add_job(self.cleanup, CronTrigger(hour=5, minute=10), id="cleanup")
+        s.start()
+
+    async def shutdown(self) -> None:
+        self.scheduler.shutdown(wait=False)
+        for t in self.prep_tasks.values():
+            t.cancel()
+
+    async def _seed_library(self) -> int:
+        if await db.get_library() or not config.PLAYLIST_SEED.exists():
+            return 0
+        from . import youtube
+
+        data = json.loads(config.PLAYLIST_SEED.read_text())
+        count = 0
+        for period, url in (data.items() if isinstance(data, dict) else ((e["period"], e["url"]) for e in data)):
+            try:
+                rotation.parse(period)
+                pid = youtube.parse_playlist_id(url)
+            except (ValueError, youtube.PlaylistError) as exc:
+                log.warning("Skipping seed playlist %s: %s", period, exc)
+                continue
+            entry = {"period": period, "url": f"https://music.youtube.com/playlist?list={pid}", "playlist_id": pid}
+            try:
+                pl = await youtube.fetch_playlist(pid)
+                entry.update(name=pl["name"], thumbnail=pl["thumbnail"], track_count=len(pl["tracks"]),
+                             duration=round(pl["duration"]))
+            except youtube.PlaylistError as exc:
+                log.warning("Could not read seed playlist %s yet: %s", period, exc)
+            await db.save_library_entry(entry)
+            count += 1
+        return count
+
+    # ---------------------------------------------------------------- scheduling
+
+    async def sync(self) -> None:
+        """Make sure every upcoming show has its prepare/air jobs, and catch up on missed ones."""
+        settings = await db.get_settings()
+        days = await db.get_days()
+        now = self.now()
+        lead = timedelta(minutes=int(settings.get("prep_lead_minutes") or 180))
+        wanted_jobs: set[str] = set()
+
+        for occ in occurrences(days, now):
+            sid = occ.show_id
+            show = await db.get_show(sid, with_timeline=False)
+            if now >= occ.end:
+                if show and show["status"] in ("planned", "ready"):
+                    await db.update_show(sid, status="missed")
+                continue
+            prep_at = occ.start - lead
+            if now < prep_at:
+                self._date_job(f"prep:{sid}", prep_at, self._job_prepare, occ)
+                wanted_jobs.add(f"prep:{sid}")
+            else:
+                if show is None:
+                    show = await db.create_show(sid, occ.day, occ.start, occ.duration_min)
+                    log.info("Scheduled %s (%s %s)", sid, occ.day, occ.start.strftime("%H:%M"))
+                if show["status"] == "planned":
+                    self.prepare(sid)
+            if now < occ.start:
+                self._date_job(f"air:{sid}", occ.start, self._job_air, occ)
+                wanted_jobs.add(f"air:{sid}")
+            elif show and show["status"] == "ready" and not self.broadcast.on_air:
+                await self._air_scheduled(sid, occ)
+
+        # Drop jobs for slots that no longer exist (day disabled or time changed).
+        for job in self.scheduler.get_jobs():
+            if job.id.startswith(("prep:", "air:")) and job.id not in wanted_jobs:
+                job.remove()
+
+    def _date_job(self, job_id: str, when: datetime, func, occ: Occurrence) -> None:
+        existing = self.scheduler.get_job(job_id)
+        if existing and existing.next_run_time and abs((existing.next_run_time - when).total_seconds()) < 1:
+            return
+        self.scheduler.add_job(func, DateTrigger(run_date=when), args=[occ], id=job_id, replace_existing=True)
+
+    async def _job_prepare(self, occ: Occurrence) -> None:
+        show = await db.get_show(occ.show_id, with_timeline=False)
+        if show is None:
+            show = await db.create_show(occ.show_id, occ.day, occ.start, occ.duration_min)
+        if show["status"] == "planned":
+            self.prepare(occ.show_id)
+
+    async def _job_air(self, occ: Occurrence) -> None:
+        show = await db.get_show(occ.show_id, with_timeline=False)
+        if show is None:
+            return
+        if show["status"] in ("planned", "preparing"):
+            log.warning("Show %s is not ready at its start time; it will air as soon as it is", occ.show_id)
+            self.go_live_after_prep.add(occ.show_id)
+            if show["status"] == "planned":
+                self.prepare(occ.show_id)
+        elif show["status"] == "ready":
+            await self._air_scheduled(occ.show_id, occ)
+
+    async def _air_scheduled(self, sid: str, occ: Occurrence) -> None:
+        if self.broadcast.on_air:
+            log.warning("Show %s is due but %s is still on air", sid, self.broadcast.show_id)
+            return
+        show = await db.get_show(sid)
+        if not show or not show["timeline"]:
+            return
+        now = self.now()
+        if show.get("started_at"):  # it was on air before a restart: rejoin where it should be
+            offset = (now - datetime.fromisoformat(show["started_at"])).total_seconds()
+        else:
+            late = (now - occ.start).total_seconds()
+            offset = 0.0 if late < LATE_START_LIMIT else late
+        if offset >= show["timeline"]["total"] - 30:
+            await db.update_show(sid, status="missed")
+            return
+        await self._air(show, offset)
+
+    async def _air(self, show: dict, offset: float = 0.0) -> None:
+        try:
+            await self.broadcast.start(show["id"], show["timeline"], offset)
+        except LiquidsoapError as exc:
+            log.error("Could not go on air: %s", exc)
+            await db.update_show(show["id"], error=f"Liquidsoap: {exc}")
+            return
+        fields: dict = {"status": "live", "error": None}
+        if not show.get("started_at"):  # keep the original start when rejoining after a restart
+            fields["started_at"] = self.now() - timedelta(seconds=offset)
+        await db.update_show(show["id"], **fields)
+
+    async def _on_item(self, sid: str, item: dict) -> None:
+        if item.get("type") == "track" and item.get("video_id"):
+            await db.record_play(item["video_id"], sid)
+
+    async def _on_show_end(self, sid: str, completed: bool) -> None:
+        await db.update_show(sid, status="done" if completed else "stopped", ended_at="now")
+
+    async def cleanup(self) -> None:
+        settings = await db.get_settings()
+        keep: set[str] = set()
+        for show in await db.shows_with_status("planned", "preparing", "ready", "live"):
+            for it in (show.get("timeline") or {}).get("items", []):
+                keep.add(it["file"])
+        removed = await asyncio.to_thread(media.cleanup_cache, int(settings.get("cache_days") or 21), keep)
+        if removed:
+            log.info("Cache cleanup removed %d old files", removed)
+
+    # ---------------------------------------------------------------- preparation
+
+    def prepare(self, sid: str) -> None:
+        if sid in self.prep_tasks and not self.prep_tasks[sid].done():
+            return
+        self.prep_tasks[sid] = asyncio.create_task(self._prepare(sid), name=f"prep-{sid}")
+
+    def _progress_cb(self, sid: str):
+        def cb(stage: str, done: int, total: int) -> None:
+            self.progress[sid] = {"stage": stage, "done": done, "total": max(total, done, 1), "t": time.time()}
+        return cb
+
+    async def _prepare(self, sid: str) -> None:
+        show = await db.get_show(sid)
+        if not show:
+            return
+        await db.update_show(sid, status="preparing", error=None)
+        self.progress[sid] = {"stage": "Starting", "done": 0, "total": 1, "t": time.time()}
+        log.info("Preparing show %s", sid)
+        try:
+            days = await db.get_days()
+            timeline = await build_show(show, days[show["day"]], await db.get_settings(), days,
+                                        await db.get_library(), self._progress_cb(sid))
+            await db.update_show(sid, status="ready", timeline=timeline)
+        except asyncio.CancelledError:
+            await db.update_show(sid, status="planned")
+            raise
+        except BuildError as exc:
+            log.error("Show %s failed: %s", sid, exc)
+            await db.update_show(sid, status="failed", error=str(exc))
+            return
+        except Exception as exc:
+            log.exception("Show %s failed unexpectedly", sid)
+            await db.update_show(sid, status="failed", error=f"{type(exc).__name__}: {exc}")
+            return
+        finally:
+            self.progress.pop(sid, None)
+            self.prep_tasks.pop(sid, None)
+
+        if sid in self.go_live_after_prep:
+            self.go_live_after_prep.discard(sid)
+            if self.broadcast.on_air:
+                log.warning("Show %s is ready but another show is on air", sid)
+            else:
+                await self._air((await db.get_show(sid)))  # type: ignore[arg-type]
+        else:
+            asyncio.create_task(self.sync())  # airs right away if its time has come
+
+    # ---------------------------------------------------------------- manual controls
+
+    async def prepare_next(self, day: str) -> str:
+        days = await db.get_days()
+        now = self.now()
+        forced = {**days, day: {**days[day], "enabled": True}}
+        occ = next(o for o in occurrences(forced, now) if o.day == day and o.end > now)
+        show = await db.get_show(occ.show_id, with_timeline=False)
+        if not show:
+            await db.create_show(occ.show_id, occ.day, occ.start, occ.duration_min)
+        elif show["status"] in ("live", "preparing"):
+            return occ.show_id
+        await db.update_show(occ.show_id, status="planned", duration_min=occ.duration_min, error=None)
+        self.prepare(occ.show_id)
+        return occ.show_id
+
+    async def rebuild(self, sid: str) -> None:
+        show = await db.get_show(sid, with_timeline=False)
+        if not show or show["status"] in ("live", "preparing"):
+            return
+        await db.update_show(sid, status="planned", error=None)
+        self.prepare(sid)
+
+    async def go_live_now(self, day: str, duration_min: int) -> str:
+        if self.broadcast.on_air:
+            raise RuntimeError("A show is already on air. Stop it first.")
+        now = self.now()
+        sid = f"{make_show_id(day, now)}-live-{now:%H%M%S}"
+        await db.create_show(sid, day, now, duration_min, manual=True)
+        self.go_live_after_prep.add(sid)
+        self.prepare(sid)
+        return sid
+
+    async def air_prepared(self, sid: str) -> None:
+        if self.broadcast.on_air:
+            raise RuntimeError("A show is already on air. Stop it first.")
+        show = await db.get_show(sid)
+        if not show or not show["timeline"] or show["status"] in ("preparing", "planned"):
+            raise RuntimeError("That show is not prepared yet.")
+        await db.update_show(sid, started_at=None)
+        await self._air({**show, "started_at": None})
+
+    async def cancel(self, sid: str) -> None:
+        task = self.prep_tasks.get(sid)
+        if task:
+            task.cancel()
+        if self.broadcast.on_air and self.broadcast.show_id == sid:
+            await self.broadcast.stop()
+
+    # ---------------------------------------------------------------- public info
+
+    async def resolve_playlist(self, day: str, when: datetime | None = None) -> dict | None:
+        return rotation.resolve((await db.get_days())[day], await db.get_library(), (when or self.now()).date())
+
+    async def schedule_list(self) -> list[dict]:
+        days = await db.get_days()
+        library = await db.get_library()
+        now = self.now()
+        upcoming = {o.day: o for o in reversed(occurrences(days, now)) if o.end > now}
+        out = []
+        for name in DAY_NAMES:
+            cfg = days[name]
+            occ = upcoming.get(name)
+            res = rotation.resolve(cfg, library, (occ.start if occ else now).date())
+            out.append({
+                "day": name,
+                "enabled": cfg["enabled"],
+                "start_time": cfg["start_time"],
+                "duration_min": cfg["duration_min"],
+                "playlist_name": res["name"] if res else "",
+                "period": res["period"] if res else None,
+                "period_label": res["period_label"] if res else "",
+                "note": res["note"] if res else None,
+                "next_start": occ.start.isoformat() if (occ and cfg["enabled"]) else None,
+            })
+        return out
+
+    async def next_show_info(self) -> dict | None:
+        days = await db.get_days()
+        now = self.now()
+        occ = current_or_next(days, now)
+        if self.broadcast.on_air or (occ and occ.start <= now):
+            occ = next((o for o in occurrences(days, now) if o.start > now), None)
+        if not occ:
+            return None
+        res = await self.resolve_playlist(occ.day, occ.start)
+        return {
+            "day": occ.day,
+            "starts_at": occ.start.isoformat(),
+            "duration_min": occ.duration_min,
+            "playlist_name": res["name"] if res else None,
+            "period": res["period"] if res else None,
+            "period_label": res["period_label"] if res else None,
+        }
+
+    async def now_payload(self) -> dict:
+        settings = await db.get_settings()
+        b = self.broadcast
+        payload: dict = {
+            "type": "now",
+            "station": {"name": settings["station_name"], "tagline": settings["tagline"]},
+            "server_time": time.time(),
+            "on_air": b.on_air,
+            "listeners": b.listeners,
+            "next_show": await self.next_show_info(),
+            "schedule": await self.schedule_list(),
+            "timezone": config.TZ_NAME,
+        }
+        if b.on_air and b.timeline:
+            tl = b.timeline
+            items = tl["items"]
+            idx = b.index
+
+            def public(it: dict) -> dict:
+                keys = ("type", "kind", "title", "artist", "duration", "thumbnail", "source", "section", "start", "text")
+                return {k: it.get(k) for k in keys}
+
+            payload["show"] = {
+                "id": b.show_id, "day": tl["day"], "playlist": tl["playlist"], "mode": tl["mode"],
+                "started_at": b.show_started, "total": tl["total"], "sections": tl["sections"],
+            }
+            payload["now"] = {**public(items[idx]), "index": idx, "started_at": b.item_started}
+            payload["up_next"] = [public(it) for it in items[idx + 1:] if it["type"] == "track"][:4]
+            payload["recent"] = [public(it) for it in reversed(items[:max(idx, 0)]) if it["type"] == "track"][:5]
+        return payload
+
+    async def publish(self) -> None:
+        if self.hub.clients:
+            await self.hub.send_all(await self.now_payload())

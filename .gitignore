@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+node_modules/
+dist/
+.env
+config/*
+!config/README.md
+!config/playlists.example.json
+.DS_Store
+branding/samples/live-*

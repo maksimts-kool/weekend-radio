@@ -1,0 +1,242 @@
+export type DayName = "friday" | "saturday" | "sunday";
+export const DAYS: DayName[] = ["friday", "saturday", "sunday"];
+export const DAY_LABEL: Record<DayName, string> = { friday: "Friday", saturday: "Saturday", sunday: "Sunday" };
+
+export interface Item {
+  type: "track" | "announcement";
+  kind?: string;
+  title: string;
+  artist: string;
+  duration: number;
+  thumbnail?: string;
+  source?: "playlist" | "related";
+  section: number;
+  start: number;
+  text?: string;
+  video_id?: string;
+  file?: string;
+  via?: string;
+}
+
+export interface Section {
+  index: number;
+  kind: "playlist" | "related";
+  title: string;
+  subtitle: string;
+  seeds: string[];
+  start: number;
+  duration: number;
+  tracks: number;
+}
+
+export interface ScheduleDay {
+  day: DayName;
+  enabled: boolean;
+  start_time: string;
+  duration_min: number;
+  playlist_name: string;
+  period: string | null;
+  period_label: string;
+  note: string | null;
+  next_start: string | null;
+}
+
+export interface NextShow {
+  day: DayName;
+  starts_at: string;
+  duration_min: number;
+  playlist_name: string | null;
+  period: string | null;
+  period_label: string | null;
+}
+
+export interface PlaylistInfo {
+  id: string;
+  name: string;
+  author: string;
+  thumbnail: string;
+  track_count: number;
+  total_tracks: number;
+  duration: number;
+  period: string | null;
+  period_label: string;
+  rotating: boolean;
+}
+
+export interface NowPayload {
+  type: "now";
+  station: { name: string; tagline: string };
+  server_time: number;
+  on_air: boolean;
+  listeners: number;
+  next_show: NextShow | null;
+  schedule: ScheduleDay[];
+  timezone: string;
+  show?: {
+    id: string;
+    day: DayName;
+    playlist: PlaylistInfo;
+    mode: "mixed" | "playlist_only";
+    started_at: number;
+    total: number;
+    sections: Section[];
+  };
+  now?: Item & { index: number; started_at: number };
+  up_next?: Item[];
+  recent?: Item[];
+}
+
+// ------------------------------------------------------------------ admin
+
+export interface Settings {
+  station_name: string;
+  station_spoken: string;
+  tagline: string;
+  tts_engine: "piper" | "espeak";
+  voice: string;
+  voice_cyrillic: string;
+  music_bed: boolean;
+  jingle_every: number;
+  jingle_music: "songs" | "generated";
+  jingles: string;
+  prep_lead_minutes: number;
+  related_max_per_artist: number;
+  related_min_seconds: number;
+  related_max_seconds: number;
+  cache_days: number;
+  templates: Record<string, string>;
+}
+
+export interface DayConfig {
+  enabled: boolean;
+  source: "rotation" | "fixed";
+  rotation_offset: number;
+  playlist_url: string;
+  playlist_name: string;
+  start_time: string;
+  duration_min: number;
+  sections: number;
+  shuffle: boolean;
+  long_playlist: "rotate" | "all";
+}
+
+export interface LibraryEntry {
+  period: string;
+  url: string;
+  playlist_id: string;
+  name: string;
+  thumbnail: string;
+  track_count: number;
+  duration: number;
+  checked_at: string | null;
+}
+
+export interface Resolved {
+  url: string;
+  name: string;
+  period: string | null;
+  period_label: string;
+  note: string | null;
+}
+
+export interface Progress {
+  stage: string;
+  done: number;
+  total: number;
+}
+
+export type ShowStatus = "planned" | "preparing" | "ready" | "live" | "done" | "stopped" | "missed" | "failed";
+
+export interface ShowSummary {
+  id: string;
+  day: DayName;
+  scheduled_start: string;
+  duration_min: number;
+  manual: boolean;
+  status: ShowStatus;
+  playlist_name: string | null;
+  period_label: string | null;
+  error: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+  total: number | null;
+  progress: Progress | null;
+}
+
+export interface Timeline {
+  show_id: string;
+  day: DayName;
+  playlist: PlaylistInfo;
+  target: number;
+  total: number;
+  mode: "mixed" | "playlist_only";
+  sections: Section[];
+  items: Item[];
+  warnings: string[];
+  built_at: string;
+}
+
+export interface Show extends ShowSummary {
+  timeline: Timeline | null;
+}
+
+export interface AdminState {
+  now: NowPayload;
+  engine: {
+    on_air: boolean;
+    show_id: string | null;
+    index: number;
+    title: string;
+    listeners: number;
+    peak_listeners: number;
+    liquidsoap: boolean;
+  };
+  settings: Settings;
+  defaults: { templates: Record<string, string>; jingles: string };
+  days: Record<DayName, DayConfig>;
+  resolved: Record<DayName, Resolved | null>;
+  library: LibraryEntry[];
+  periods: { key: string; label: string }[];
+  current_period: string;
+  voices: { id: string; label: string }[];
+  cyrillic_voices: { id: string; label: string }[];
+  shows: ShowSummary[];
+  upcoming: { id: string; day: DayName; start: string; duration_min: number }[];
+  timezone: string;
+  server_time: number;
+  integrations: {
+    youtube_api: boolean;
+    musicbrainz_contact: boolean;
+    recommendations: string;
+    cookies: boolean;
+  };
+}
+
+export interface LogLine {
+  t: number;
+  level: string;
+  name: string;
+  msg: string;
+}
+
+// ------------------------------------------------------------------ fetch
+
+export class AuthError extends Error {}
+
+export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+  const hasBody = opts.body !== undefined;
+  const res = await fetch(path, {
+    method: opts.method ?? (hasBody ? "POST" : "GET"),
+    headers: hasBody ? { "Content-Type": "application/json" } : undefined,
+    body: hasBody ? JSON.stringify(opts.body) : undefined,
+    credentials: "same-origin",
+  });
+  if (res.status === 401 && !path.endsWith("/login")) throw new AuthError("Login required");
+  const isJson = (res.headers.get("content-type") ?? "").includes("json");
+  const data: unknown = isJson ? await res.json() : await res.blob();
+  if (!res.ok) {
+    const msg = isJson && data && typeof data === "object" && "error" in data ? String((data as { error: unknown }).error) : res.statusText;
+    throw new Error(msg || `HTTP ${res.status}`);
+  }
+  return data as T;
+}

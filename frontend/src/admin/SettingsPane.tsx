@@ -1,0 +1,171 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  Button, Card, Checkbox, Code, Group, NumberInput, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title,
+} from "@mantine/core";
+import { api, type Settings } from "../api";
+import { useAdmin } from "./ctx";
+import { PaneHeader, toNumber } from "./ui";
+
+const TEMPLATE_LABELS: Record<string, string> = {
+  intro: "Intro (start of the show)",
+  playlist: "Back to the playlist",
+  related: "Related songs section",
+  break: "Station break (playlist-only shows)",
+  outro: "Outro (end of the show)",
+};
+const PLACEHOLDERS = ["station", "greeting", "weekday", "weekday_on", "daypart", "this_daypart", "duration", "playlist",
+  "period", "plus_related", "first_title", "first_artist", "seeds", "next_show", "next_show_line", "tagline"];
+const isRussianVoice = (v: string) => /^(ru|uk|be|bg|sr|mk|kk)_/.test(v);
+
+type NumKey = { [K in keyof Settings]: Settings[K] extends number ? K : never }[keyof Settings];
+
+export function SettingsPane() {
+  const { state, run, toast } = useAdmin();
+  const savedKey = JSON.stringify(state.settings);
+  const [form, setForm] = useState<Settings>(state.settings);
+  useEffect(() => setForm(JSON.parse(savedKey)), [savedKey]);
+  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setForm((f) => ({ ...f, [k]: v }));
+  const dirty = JSON.stringify(form) !== savedKey;
+
+  const num = (k: NumKey, label: string, min: number, max: number) => (
+    <NumberInput label={label} min={min} max={max} value={form[k]}
+      onChange={(v) => set(k, toNumber(v, form[k]))} />
+  );
+
+  const known = state.voices.some((v) => v.id === form.voice);
+  const [voiceText, setVoiceText] = useState(`Добрый вечер! Вы слушаете ${state.settings.station_spoken || state.settings.station_name}.`);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const audio = useRef<HTMLAudioElement>(null);
+
+  const testVoice = async () => {
+    setVoiceBusy(true);
+    try {
+      const blob = await api<Blob>("/api/admin/tts/preview", {
+        body: { text: voiceText, voice: form.voice, tts_engine: form.tts_engine },
+      });
+      const a = audio.current!;
+      a.src = URL.createObjectURL(blob);
+      await a.play();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setVoiceBusy(false);
+    }
+  };
+
+  return (
+    <Stack gap="lg">
+      <PaneHeader title="Settings">
+        <Button disabled={!dirty}
+          onClick={() => run(() => api("/api/admin/settings", { method: "PUT", body: form }), "Settings saved")}>
+          Save settings
+        </Button>
+      </PaneHeader>
+
+      <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg">
+        <Card withBorder padding="lg">
+          <Stack gap="sm">
+            <Title order={4}>Station</Title>
+            <TextInput label="Name" maxLength={200} value={form.station_name}
+              onChange={(e) => set("station_name", e.currentTarget.value)} />
+            <TextInput label="How the announcer says it" description="Used for {station} in scripts and jingles"
+              maxLength={200} value={form.station_spoken} onChange={(e) => set("station_spoken", e.currentTarget.value)} />
+            <TextInput label="Tagline" maxLength={200} value={form.tagline}
+              onChange={(e) => set("tagline", e.currentTarget.value)} />
+            <SimpleGrid cols={2}>
+              {num("prep_lead_minutes", "Prepare shows (min before)", 20, 1440)}
+              {num("cache_days", "Keep audio cache (days)", 1, 365)}
+            </SimpleGrid>
+
+            <Title order={4} mt="md">Related songs</Title>
+            <SimpleGrid cols={3}>
+              {num("related_max_per_artist", "Max per artist / section", 1, 10)}
+              {num("related_min_seconds", "Shortest (sec)", 30, 600)}
+              {num("related_max_seconds", "Longest (sec)", 60, 1800)}
+            </SimpleGrid>
+            <Text size="xs" c="dimmed">The stream is 192 kbps MP3; change it in <Code>liquidsoap/radio.liq</Code>.</Text>
+          </Stack>
+        </Card>
+
+        <Card withBorder padding="lg">
+          <Stack gap="sm">
+            <Title order={4}>Voice</Title>
+            <SimpleGrid cols={2}>
+              <Select label="Engine" allowDeselect={false} value={form.tts_engine}
+                onChange={(v) => v && set("tts_engine", v as Settings["tts_engine"])}
+                data={[
+                  { value: "piper", label: "Piper (natural, offline)" },
+                  { value: "espeak", label: "espeak-ng (robotic, tiny)" },
+                ]} />
+              <Select label="Voice" allowDeselect={false} searchable value={known ? form.voice : "__custom"}
+                onChange={(v) => v && v !== "__custom" && set("voice", v)}
+                data={[...state.voices.map((v) => ({ value: v.id, label: v.label })), { value: "__custom", label: "Other (type below)" }]} />
+            </SimpleGrid>
+            <TextInput label="Piper voice ID"
+              description="Any voice from rhasspy.github.io/piper-samples, e.g. de_DE-thorsten-high"
+              value={form.voice} onChange={(e) => set("voice", e.currentTarget.value.trim())} />
+            {!isRussianVoice(form.voice) && (
+              <Select label="Voice for Russian names (when the main voice isn't Russian)" allowDeselect={false}
+                value={form.voice_cyrillic} onChange={(v) => v && set("voice_cyrillic", v)}
+                data={state.cyrillic_voices.map((v) => ({ value: v.id, label: v.label }))} />
+            )}
+            <Textarea label="Try the voice" autosize minRows={2} value={voiceText}
+              onChange={(e) => setVoiceText(e.currentTarget.value)} />
+            <Button variant="default" w="fit-content" onClick={testVoice} loading={voiceBusy}>▶ Play sample</Button>
+            <audio ref={audio} hidden />
+          </Stack>
+        </Card>
+      </SimpleGrid>
+
+      <Card withBorder padding="lg">
+        <Title order={4} mb="sm">Radio sound</Title>
+        <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg">
+          <Stack gap="sm">
+            <Checkbox label="Music bed under announcements" description="Ducks under the voice"
+              checked={form.music_bed} onChange={(e) => set("music_bed", e.currentTarget.checked)} />
+            <Select label="Jingle music" allowDeselect={false} value={form.jingle_music}
+              onChange={(v) => v && set("jingle_music", v as Settings["jingle_music"])}
+              data={[
+                { value: "songs", label: "Hooks of tonight's songs (a different song each time)" },
+                { value: "generated", label: "Generated groove" },
+              ]} />
+            <NumberInput label="Jingle after every … songs" description="0 = no jingles" min={0} max={20}
+              value={form.jingle_every} onChange={(v) => set("jingle_every", toNumber(v, 0))} />
+            <Text size="xs" c="dimmed">
+              Jingles take the chorus of a song from the show; the whoosh, snare roll and impact are generated
+              effects. The bed under announcements is generated (royalty-free). To use your own, put{" "}
+              <Code>bed.mp3</Code> or finished jingles in <Code>jingles/*.mp3</Code> into <Code>/data/assets</Code>{" "}
+              (<Code>docker compose cp bed.mp3 api:/data/assets/</Code>).
+            </Text>
+          </Stack>
+          <Stack gap="xs">
+            <Textarea label="Jingle texts" description="One per line; {station} = the spoken name"
+              autosize minRows={6} value={form.jingles} onChange={(e) => set("jingles", e.currentTarget.value)} />
+            <Button size="xs" variant="subtle" w="fit-content" onClick={() => set("jingles", state.defaults.jingles)}>
+              Reset jingle texts
+            </Button>
+          </Stack>
+        </SimpleGrid>
+      </Card>
+
+      <Card withBorder padding="lg">
+        <Group justify="space-between" mb="xs">
+          <Title order={4}>Announcement scripts</Title>
+          <Button size="xs" variant="subtle" onClick={() => set("templates", { ...state.defaults.templates })}>
+            Reset to defaults
+          </Button>
+        </Group>
+        <Text size="sm" c="dimmed" mb="md">
+          One version per line; each show picks one at random. Placeholders:{" "}
+          {PLACEHOLDERS.map((p) => <Code key={p} mr={4}>{`{${p}}`}</Code>)}
+        </Text>
+        <SimpleGrid cols={{ base: 1, md: 2 }}>
+          {Object.keys(TEMPLATE_LABELS).map((k) => (
+            <Textarea key={k} label={TEMPLATE_LABELS[k]} autosize minRows={4} value={form.templates[k] ?? ""}
+              onChange={(e) => set("templates", { ...form.templates, [k]: e.currentTarget.value })} />
+          ))}
+        </SimpleGrid>
+      </Card>
+    </Stack>
+  );
+}

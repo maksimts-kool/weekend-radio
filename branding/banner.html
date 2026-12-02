@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<!-- Rendered to PNG with headless Chrome: see README "Branding". ?w=1500&h=500 or ?w=1200&h=630 -->
+<style>
+  html, body { margin: 0; background: #04131a; }
+  .b {
+    position: relative; overflow: hidden; box-sizing: border-box;
+    width: var(--w); height: var(--h); padding: 0 calc(var(--u) * 0.14);
+    display: flex; align-items: center; gap: calc(var(--u) * 0.1);
+    font-family: -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif; color: #ecfbff;
+    background:
+      radial-gradient(70% 120% at 0% 0%, rgba(1, 245, 169, 0.22), transparent 60%),
+      radial-gradient(60% 120% at 100% 100%, rgba(42, 128, 251, 0.30), transparent 60%),
+      linear-gradient(135deg, #073543, #04161e 70%);
+  }
+  svg.waves { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 62%; opacity: 0.45; }
+  svg.waves path { fill: none; stroke: url(#g); stroke-width: 3; }
+  svg.waves path:nth-child(3) { stroke-width: 2; opacity: 0.6; }
+  svg.waves path:nth-child(4) { stroke-width: 1.2; opacity: 0.4; }
+  .logo { position: relative; height: min(74%, calc(var(--u) * 0.9)); filter: drop-shadow(0 14px 40px rgba(1, 213, 235, 0.45)); }
+  .text { position: relative; }
+  .kicker { font-size: calc(var(--u) * 0.052); font-weight: 700; letter-spacing: 0.32em; text-transform: uppercase; color: #7fd8f2; }
+  .name {
+    font-size: calc(var(--u) * 0.17); font-weight: 900; letter-spacing: -0.02em; line-height: 1; margin: calc(var(--u) * 0.025) 0;
+    background: linear-gradient(120deg, #01f5a9, #01d5eb 55%, #2a80fb); -webkit-background-clip: text; color: transparent;
+  }
+  .days { display: flex; gap: calc(var(--u) * 0.025); margin-top: calc(var(--u) * 0.05); }
+  .days span {
+    padding: calc(var(--u) * 0.016) calc(var(--u) * 0.045); border-radius: 999px; font-weight: 800;
+    font-size: calc(var(--u) * 0.045); letter-spacing: 0.06em; text-transform: uppercase;
+    background: rgba(1, 213, 235, 0.12); border: 2px solid rgba(1, 213, 235, 0.45);
+  }
+  .sub { font-size: calc(var(--u) * 0.055); color: #9cbcc8; margin-top: calc(var(--u) * 0.045); }
+  .eq { position: absolute; right: calc(var(--u) * 0.12); top: calc(var(--u) * 0.12); display: flex; align-items: flex-end; gap: calc(var(--u) * 0.012); height: calc(var(--u) * 0.2); }
+  .eq i { width: calc(var(--u) * 0.016); border-radius: 4px; background: linear-gradient(0deg, #01f5a9, #01d5eb, #2a80fb); }
+  .onair {
+    position: absolute; right: calc(var(--u) * 0.12); bottom: calc(var(--u) * 0.12);
+    display: flex; align-items: center; gap: 12px; padding: 10px 20px; border-radius: 999px;
+    font-weight: 800; letter-spacing: 0.14em; font-size: calc(var(--u) * 0.04);
+    background: rgba(255, 84, 112, 0.16); border: 2px solid rgba(255, 84, 112, 0.55);
+  }
+  .onair::before { content: ""; width: 14px; height: 14px; border-radius: 50%; background: #ff5470; box-shadow: 0 0 18px #ff5470; }
+</style>
+</head>
+<body>
+<div class="b" id="b">
+  <svg class="waves" viewBox="0 0 1200 240" preserveAspectRatio="none">
+    <defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#01f5a9"/><stop offset=".55" stop-color="#01d5eb"/><stop offset="1" stop-color="#2a80fb"/></linearGradient></defs>
+    <path d="M0,170 C180,120 300,210 480,160 S780,90 960,150 S1140,200 1200,140"/>
+    <path d="M0,190 C220,150 340,230 520,185 S820,120 1000,175 S1160,215 1200,170"/>
+    <path d="M0,150 C160,105 320,180 500,135 S800,70 980,125 S1150,175 1200,115"/>
+  </svg>
+  <img class="logo" src="../frontend/public/logo.png" alt="">
+  <div class="text">
+    <div class="kicker">Музыка выходного дня</div>
+    <div class="name">SBA Weekend Radio</div>
+    <div class="days"><span>Пятница</span><span>Суббота</span><span>Воскресенье</span></div>
+    <div class="sub">Два часа музыки, которую мы любим</div>
+  </div>
+  <div class="eq" id="eq"></div>
+  <div class="onair">ОНЛАЙН-РАДИО</div>
+</div>
+<script>
+  const q = new URLSearchParams(location.search);
+  const b = document.getElementById("b");
+  b.style.setProperty("--w", (q.get("w") || 1500) + "px");
+  const w = +(q.get("w") || 1500), h = +(q.get("h") || 500);
+  b.style.setProperty("--h", h + "px");
+  b.style.setProperty("--u", Math.min(h, w / 3) + "px");  // size unit that fits both wide and tall formats
+  const eq = document.getElementById("eq");
+  [0.35, 0.6, 0.9, 0.55, 1, 0.7, 0.45, 0.8, 0.5, 0.3, 0.65, 0.4].forEach((v) => {
+    const i = document.createElement("i"); i.style.height = v * 100 + "%"; eq.appendChild(i);
+  });
+</script>
+</body>
+</html>
