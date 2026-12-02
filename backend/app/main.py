@@ -17,7 +17,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from . import config, db, logbuf, net, recommend, rotation, tts, youtube
 from .liquidsoap import liquidsoap
 from .schedule import DAY_NAMES, occurrences
-from .station import Station
+from .station import Station, resume_point
 
 logbuf.setup_logging()
 log = logging.getLogger("radio.web")
@@ -165,6 +165,7 @@ async def admin_state() -> dict:
     shows = await db.list_shows(30)
     for s in shows:
         s["progress"] = station.progress.get(s["id"])
+        s["resume_at"] = resume_point(s)
     b = station.broadcast
     return {
         "now": await station.now_payload(),
@@ -373,6 +374,24 @@ async def rebuild_show(sid: str) -> dict:
 async def air_show(sid: str) -> dict:
     try:
         await station.air_prepared(sid)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+    return {"ok": True}
+
+
+@app.post("/api/admin/shows/{sid}/resume", dependencies=[Depends(require_admin)])
+async def resume_show(sid: str) -> dict:
+    try:
+        await station.resume(sid)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+    return {"ok": True}
+
+
+@app.post("/api/admin/shows/{sid}/end", dependencies=[Depends(require_admin)])
+async def end_show(sid: str) -> dict:
+    try:
+        await station.end(sid)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc))
     return {"ok": True}

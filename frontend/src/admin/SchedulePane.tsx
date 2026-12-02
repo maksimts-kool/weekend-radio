@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import {
-  Button, Card, Checkbox, Divider, Group, NumberInput, Paper, Select, SimpleGrid, Stack, Switch, Text, TextInput, Title,
+  Box, Button, Card, Checkbox, Divider, Group, NumberInput, Paper, Select, SimpleGrid, Stack, Switch, Text, TextInput, Title,
 } from "@mantine/core";
 import { api, DAY_LABEL, DAYS, type DayConfig, type DayName } from "../api";
 import { dateTimeOf } from "../format";
 import { useAdmin } from "./ctx";
-import { PaneHeader, toNumber } from "./ui";
+import { PaneHeader, Pills, toNumber } from "./ui";
 
 const OFFSETS = ["Current period", "Previous period", "Two periods back", "Three periods back"];
 
@@ -20,9 +20,13 @@ export function SchedulePane() {
         Shorter playlists are filled with related songs: the show alternates playlist and related sections of even
         length. Sections sets how many of each.
       </Text>
-      <SimpleGrid cols={{ base: 1, md: 2, xl: 3 }} spacing="lg">
+      <Box style={{
+        display: "grid",
+        gap: "var(--mantine-spacing-lg)",
+        gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 400px), 1fr))",
+      }}>
         {DAYS.map((d) => <DayCard key={d} day={d} />)}
-      </SimpleGrid>
+      </Box>
     </Stack>
   );
 }
@@ -58,9 +62,7 @@ function DayCard({ day }: { day: DayName }) {
         <Paper bg="dark.6" px="sm" py="xs" radius="sm">
           <Text size="xs" c="dimmed">{form.enabled && next ? `Next show: ${dateTimeOf(next)}` : "No show scheduled"}</Text>
           {res ? (
-            <Text size="sm" fw={600} truncate>
-              {res.name || "Playlist"} <Text span size="sm" fw={400} c="dimmed">· {res.period_label}</Text>
-            </Text>
+            <Box mt={6}><Pills items={[[day, res.name || "Playlist"], [day, res.period_label]]} /></Box>
           ) : (
             <Text size="sm" c="dimmed">No playlist yet. Add one on the Playlists page.</Text>
           )}

@@ -24,6 +24,15 @@ log = logging.getLogger("radio.station")
 LATE_START_LIMIT = 15 * 60  # starting later than this joins the show in progress instead
 
 
+def resume_point(show: dict) -> float | None:
+    """Seconds into a stopped show where it was stopped, or None if it can't be continued."""
+    total = show.get("total") or (show.get("timeline") or {}).get("total")
+    if show.get("status") != "stopped" or not total or not show.get("started_at") or not show.get("ended_at"):
+        return None
+    pos = (datetime.fromisoformat(show["ended_at"]) - datetime.fromisoformat(show["started_at"])).total_seconds()
+    return pos if 0 <= pos < float(total) - 30 else None
+
+
 class Station:
     def __init__(self) -> None:
         self.hub = Hub()
@@ -303,6 +312,31 @@ class Station:
             raise RuntimeError("That show is not prepared yet.")
         await db.update_show(sid, started_at=None)
         await self._air({**show, "started_at": None})
+
+    async def resume(self, sid: str) -> None:
+        """Put a stopped show back on air from where it was stopped."""
+        if self.broadcast.on_air:
+            raise RuntimeError("A show is already on air. Stop it first.")
+        show = await db.get_show(sid)
+        offset = resume_point(show) if show else None
+        if offset is None:
+            raise RuntimeError("That show can't be continued.")
+        t = 0.0
+        for it in show["timeline"]["items"]:
+            t += float(it["duration"])
+            if t > offset and not (config.DATA_DIR / it["file"]).exists():
+                raise RuntimeError("Some of this show's audio has been cleaned up. Rebuild it instead.")
+        await db.update_show(sid, started_at=None, ended_at=None)
+        await self._air({**show, "started_at": None}, offset)
+
+    async def end(self, sid: str) -> None:
+        """Finish a live or stopped show for good: it can no longer be continued."""
+        show = await db.get_show(sid, with_timeline=False)
+        if not show or show["status"] not in ("live", "stopped"):
+            raise RuntimeError("Only a live or stopped show can be ended.")
+        if self.broadcast.on_air and self.broadcast.show_id == sid:
+            await self.broadcast.stop()
+        await db.update_show(sid, status="done")
 
     async def cancel(self, sid: str) -> None:
         task = self.prep_tasks.get(sid)

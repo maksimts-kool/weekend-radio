@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { Anchor, Badge, Box, Button, Card, Flex, Group, Paper, Stack, Text, TextInput } from "@mantine/core";
-import { api, DAY_LABEL, DAYS, type DayName, type LibraryEntry } from "../api";
+import { api, DAY_LABEL, DAYS, type LibraryEntry } from "../api";
 import { minutes } from "../format";
 import { Cover } from "../Cover";
+import { DAY_COLOR } from "../theme";
 import { confirmThen, useAdmin } from "./ctx";
 import { PaneHeader } from "./ui";
 
-const DAY_COLOR: Record<DayName, string> = { friday: "cyan", saturday: "blue", sunday: "grape" };
 
 export function PlaylistsPane() {
   const { state } = useAdmin();

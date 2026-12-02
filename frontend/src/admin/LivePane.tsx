@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import {
-  Badge, Box, Button, Card, Center, Flex, Group, NumberInput, Paper, Progress, Select, SimpleGrid, Stack, Text, Title,
+  Badge, Box, Button, Card, Center, Flex, Group, NumberInput, Paper, Progress, SegmentedControl, SimpleGrid, Stack, Text,
+  Title,
 } from "@mantine/core";
 import { api, DAY_LABEL, DAYS, type DayName } from "../api";
 import { clock, dateTimeOf, minutes, timeOf } from "../format";
@@ -8,7 +9,8 @@ import { useTick } from "../radio/useNowPlaying";
 import { Cover } from "../Cover";
 import { KIND_COLOR, STATUS_COLOR } from "../theme";
 import { confirmThen, useAdmin } from "./ctx";
-import { PaneHeader } from "./ui";
+import { PaneHeader, Pills } from "./ui";
+import "./status.css";
 
 export function LivePane() {
   const { state, run } = useAdmin();
@@ -18,20 +20,18 @@ export function LivePane() {
   const offset = state.server_time - Date.now() / 1000;
   const elapsed = item ? Math.min(item.duration, Math.max(0, Date.now() / 1000 + offset - item.started_at)) : 0;
   const section = item && now.show?.sections.find((s) => s.index === item.section);
-  const preparing = state.shows.filter((s) => s.progress);
   const isVoice = item?.type === "announcement";
-
-  const [day, setDay] = useState<DayName>("friday");
-  const [duration, setDuration] = useState<number | string>(120);
-  const goLive = (e: FormEvent) => {
-    e.preventDefault();
-    run(() => api("/api/admin/live/start", { body: { day, duration_min: Number(duration) || 120 } }),
-      "Preparing the show. It will go on air as soon as it's ready.");
-  };
 
   return (
     <Stack gap="lg">
-      <PaneHeader title="Live" />
+      <PaneHeader title="Live">
+        <Group gap={10} wrap="nowrap">
+          <span className="status-dot" data-live={now.on_air || undefined} />
+          <Text fw={800} size="sm" tt="uppercase" lts={1} c={now.on_air ? "red.5" : "dimmed"}>
+            {now.on_air ? "On air" : "Off air"}
+          </Text>
+        </Group>
+      </PaneHeader>
 
       <Integrations />
 
@@ -79,71 +79,128 @@ export function LivePane() {
       </Card>
       )}
 
-      <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg">
-        <Card withBorder padding="lg">
-          <Title order={4} mb="md">Upcoming shows</Title>
-          <Stack gap="sm">
-            {state.upcoming.length === 0 && <Text c="dimmed">Nothing scheduled.</Text>}
-            {state.upcoming.map((u) => {
-              const show = state.shows.find((s) => s.id === u.id);
-              const res = state.resolved[u.day];
-              return (
-                <Paper key={u.id} bg="dark.6" p="sm">
-                  <Group justify="space-between" wrap="nowrap">
-                    <Text fw={600}>{DAY_LABEL[u.day]} {dateTimeOf(u.start)}</Text>
-                    {show ? (
-                      <Badge variant="light" color={STATUS_COLOR[show.status]}>{show.status}</Badge>
-                    ) : (
-                      <Button size="xs" variant="default"
-                        onClick={() => run(() => api("/api/admin/shows/prepare", { body: { day: u.day } }), "Preparing…")}>
-                        Prepare now
-                      </Button>
-                    )}
-                  </Group>
-                  <Text size="sm" c="dimmed">
-                    {res ? `${res.period_label} · ${res.name || "playlist"}` : "No playlist yet"} · {minutes(u.duration_min * 60)}
-                  </Text>
-                  {res?.note && <Text size="xs" c="yellow">{res.note}</Text>}
-                  {show?.error && <Text size="xs" c="red">{show.error}</Text>}
-                </Paper>
-              );
-            })}
-          </Stack>
-        </Card>
+      <AirNow />
 
-        <Card withBorder padding="lg">
-          <Title order={4} mb="xs">Go live now</Title>
-          <Text size="sm" c="dimmed" mb="md">
-            Builds a show from a day's playlist right now and puts it on air as soon as it's ready.
-            Use a short length for a quick test.
-          </Text>
-          <form onSubmit={goLive}>
-            <Group align="flex-end">
-              <Select label="Day" value={day} allowDeselect={false} onChange={(v) => v && setDay(v as DayName)}
-                data={DAYS.map((d) => ({
-                  value: d,
-                  label: `${DAY_LABEL[d]}${state.resolved[d] ? ` · ${state.resolved[d]!.period_label}` : ""}`,
-                }))} />
-              <NumberInput label="Length (min)" w={120} min={5} max={360} value={duration} onChange={setDuration} />
-              <Button type="submit" disabled={now.on_air}>Prepare &amp; go live</Button>
-            </Group>
-          </form>
-          {preparing.length > 0 && (
-            <Stack gap="sm" mt="md">
-              {preparing.map((s) => (
-                <Paper key={s.id} bg="dark.6" p="sm">
-                  <Group justify="space-between" mb={6}>
-                    <Text size="sm" fw={600}>{s.id}</Text>
-                    <Text size="sm" c="dimmed">{s.progress!.stage} · {s.progress!.done}/{s.progress!.total}</Text>
-                  </Group>
-                  <Progress value={(s.progress!.done / s.progress!.total) * 100} size="sm" />
-                </Paper>
-              ))}
-            </Stack>
-          )}
-        </Card>
-      </SimpleGrid>
+      <Card withBorder padding="lg">
+        <Title order={4} mb="md">Upcoming shows</Title>
+        {state.upcoming.length === 0 && <Text c="dimmed">Nothing scheduled.</Text>}
+        <SimpleGrid cols={{ base: 1, md: 2, xl: 3 }} spacing="sm">
+          {state.upcoming.map((u) => {
+            const show = state.shows.find((s) => s.id === u.id);
+            const res = state.resolved[u.day];
+            return (
+              <Paper key={u.id} bg="dark.6" p="sm">
+                <Group justify="space-between" wrap="nowrap" mb={6} gap="xs">
+                  <Text fw={600} truncate miw={0}>{dateTimeOf(u.start)}</Text>
+                  {show ? (
+                    <Badge variant="light" color={STATUS_COLOR[show.status]} style={{ flexShrink: 0 }}>{show.status}</Badge>
+                  ) : (
+                    <Button size="xs" variant="default" style={{ flexShrink: 0 }}
+                      onClick={() => run(() => api("/api/admin/shows/prepare", { body: { day: u.day } }), "Preparing…")}>
+                      Prepare now
+                    </Button>
+                  )}
+                </Group>
+                {res ? (
+                  <Pills items={[[u.day, res.name || "Playlist"], [u.day, res.period_label], ["time", minutes(u.duration_min * 60)]]} />
+                ) : (
+                  <Text size="sm" c="dimmed">No playlist yet</Text>
+                )}
+                {res?.note && <Text size="xs" c="yellow" mt={4}>{res.note}</Text>}
+                {show?.error && <Text size="xs" c="red" mt={4}>{show.error}</Text>}
+              </Paper>
+            );
+          })}
+        </SimpleGrid>
+      </Card>
     </Stack>
+  );
+}
+
+/** Start a show right away: continue the last stopped one, or build a new one from a day's playlist. */
+function AirNow() {
+  const { state, run } = useAdmin();
+  const onAir = state.now.on_air;
+  const preparing = state.shows.filter((s) => s.progress);
+  const stopped = state.shows.find((s) => s.status === "stopped" && s.resume_at != null);
+
+  const [day, setDay] = useState<DayName>("friday");
+  const [duration, setDuration] = useState<number | string>(120);
+  const res = state.resolved[day];
+  const goLive = (e: FormEvent) => {
+    e.preventDefault();
+    run(() => api("/api/admin/live/start", { body: { day, duration_min: Number(duration) || 120 } }),
+      "Preparing the show. It will go on air as soon as it's ready.");
+  };
+
+  return (
+    <Card withBorder padding="lg">
+      <Group justify="space-between" mb="md">
+        <Title order={4}>Air now</Title>
+        {onAir && <Text size="sm" c="dimmed">Stop the current broadcast to air something else</Text>}
+      </Group>
+
+      {stopped && stopped.total && (
+        <Paper bg="dark.6" p="md" mb="lg">
+          <Flex gap="md" direction={{ base: "column", sm: "row" }} align={{ sm: "center" }}>
+            <Box miw={0} style={{ flex: 1 }}>
+              <Group gap="xs" mb={6}>
+                <Text fw={600}>Stopped show</Text>
+                <Pills items={[[stopped.day, DAY_LABEL[stopped.day]], [stopped.day, stopped.playlist_name], [stopped.day, stopped.period_label]]} />
+              </Group>
+              <Progress value={(stopped.resume_at! / stopped.total) * 100} size="sm" color="gray" />
+              <Text size="xs" c="dimmed" ff="monospace" mt={6}>
+                Stopped at {clock(stopped.resume_at!)} / {clock(stopped.total)}
+              </Text>
+            </Box>
+            <Button disabled={onAir}
+              onClick={() => run(() => api(`/api/admin/shows/${stopped.id}/resume`, { body: {} }), "Show continued")}>
+              Continue from {clock(stopped.resume_at!)}
+            </Button>
+          </Flex>
+        </Paper>
+      )}
+
+      <Text fw={600} mb={4}>{stopped ? "Or start a new show" : "Start a new show"}</Text>
+      <Text size="sm" c="dimmed" mb="md">
+        Builds a show from a day's playlist and puts it on air as soon as it's ready. Use a short length for a quick test.
+      </Text>
+      <form onSubmit={goLive}>
+        <Flex gap="md" align="flex-end" wrap="wrap">
+          <Stack gap={4}>
+            <Text size="sm" fw={500}>Day</Text>
+            <SegmentedControl value={day} onChange={(v) => setDay(v as DayName)}
+              data={DAYS.map((d) => ({ value: d, label: DAY_LABEL[d] }))} />
+          </Stack>
+          <NumberInput label="Length, min" w={120} min={5} max={360} step={10} value={duration} onChange={setDuration} />
+          <Button type="submit" disabled={onAir || !res}>Prepare &amp; go live</Button>
+        </Flex>
+        <Box mt="sm">
+          {res ? (
+            <Pills items={[[day, res.name || "Playlist"], [day, res.period_label]]} />
+          ) : (
+            <Text size="sm" c="dimmed">No playlist for {DAY_LABEL[day]} yet. Add one on the Playlists page.</Text>
+          )}
+        </Box>
+      </form>
+
+      {preparing.length > 0 && (
+        <Stack gap="sm" mt="md">
+          {preparing.map((s) => (
+            <Paper key={s.id} bg="dark.6" p="sm">
+              <Group justify="space-between" mb={6} wrap="nowrap">
+                <Text size="sm" fw={600} truncate>{s.id}</Text>
+                <Group gap={6} wrap="nowrap">
+                  <Badge variant="light" color="yellow" tt="none" fw={500} radius="sm">{s.progress!.stage}</Badge>
+                  <Text size="sm" c="dimmed" ff="monospace">{s.progress!.done}/{s.progress!.total}</Text>
+                </Group>
+              </Group>
+              <Progress value={(s.progress!.done / s.progress!.total) * 100} size="sm" />
+            </Paper>
+          ))}
+        </Stack>
+      )}
+    </Card>
   );
 }
 

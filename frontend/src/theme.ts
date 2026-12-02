@@ -1,5 +1,5 @@
 import { createTheme } from "@mantine/core";
-import type { Section, ShowStatus } from "./api";
+import type { DayName, Section, ShowStatus } from "./api";
 
 export const theme = createTheme({
   primaryColor: "cyan",
@@ -14,6 +14,9 @@ export const KIND_COLOR: Record<Section["kind"] | "voice", string> = {
   related: "blue",
   voice: "grape",
 };
+
+/** Colour of each broadcast day, kept clear of the section colours above. */
+export const DAY_COLOR: Record<DayName, string> = { friday: "orange", saturday: "pink", sunday: "lime" };
 
 export const STATUS_COLOR: Record<ShowStatus, string> = {
   planned: "yellow",

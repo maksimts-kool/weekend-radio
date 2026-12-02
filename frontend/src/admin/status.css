@@ -20,13 +20,6 @@
 .status-card[data-live] {
   border-color: var(--mantine-color-red-9);
 }
-.status-card[data-brief] {
-  width: auto;
-  cursor: default;
-}
-.status-card[data-brief]:hover {
-  transform: none;
-}
 
 .status-dot {
   width: 10px;

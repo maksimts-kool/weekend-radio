@@ -164,6 +164,8 @@ export interface ShowSummary {
   ended_at: string | null;
   total: number | null;
   progress: Progress | null;
+  /** Seconds into a stopped show where it can be continued from. */
+  resume_at: number | null;
 }
 
 export interface Timeline {

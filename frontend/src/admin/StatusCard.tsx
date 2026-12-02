@@ -8,9 +8,8 @@ import { KIND_COLOR } from "../theme";
 import { useAdmin } from "./ctx";
 import "./status.css";
 
-/** Current station status, floating in the bottom-right corner of every admin page.
- *  ``brief`` (on the Live page, which shows the details itself) shows only the on/off-air line. */
-export function StatusCard({ brief = false }: { brief?: boolean }) {
+/** Current station status, floating in the bottom-right corner of every admin page except Live. */
+export function StatusCard() {
   const { state } = useAdmin();
   useTick(1000);
   const now = state.now;
@@ -28,21 +27,13 @@ export function StatusCard({ brief = false }: { brief?: boolean }) {
           {onAir ? "On air" : "Off air"}
         </Text>
       </Group>
-      {onAir && !brief && (
+      {onAir && (
         <Text size="sm" c="dimmed">
           <Text span fw={700} c="bright">{now.listeners}</Text> listening
         </Text>
       )}
     </Group>
   );
-
-  if (brief) {
-    return (
-      <Paper withBorder radius="xl" px="md" py={8} className="status-card" data-brief data-live={onAir || undefined}>
-        {head}
-      </Paper>
-    );
-  }
 
   return (
     <Paper component="a" href="#live" withBorder radius="lg" p="md" className="status-card"

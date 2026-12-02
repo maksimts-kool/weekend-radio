@@ -13,7 +13,7 @@ const VIA_LABEL: Record<string, string> = {
 };
 
 export function ShowsPane() {
-  const { state, run } = useAdmin();
+  const { state } = useAdmin();
   const [open, setOpen] = useState<string | null>(null);
 
   return (
@@ -41,17 +41,13 @@ export function ShowsPane() {
           </Table.ScrollContainer>
         )}
       </Card>
-      {open && <TimelineModal id={open} onClose={() => setOpen(null)} onAir={() => {
-        run(() => api(`/api/admin/shows/${open}/air`, { body: {} }), "On air");
-        setOpen(null);
-      }} />}
+      {open && <TimelineModal id={open} onClose={() => setOpen(null)} />}
     </Stack>
   );
 }
 
 function ShowRow({ show: s, onOpen }: { show: ShowSummary; onOpen: () => void }) {
   const { run, state } = useAdmin();
-  const busy = s.status === "preparing" || s.status === "live";
   const canAir = !state.engine.on_air && ["ready", "done", "stopped", "missed"].includes(s.status) && !!s.total;
   return (
     <Table.Tr>
@@ -72,18 +68,8 @@ function ShowRow({ show: s, onOpen }: { show: ShowSummary; onOpen: () => void })
       <Table.Td>
         <Group gap={6} justify="flex-end" wrap="nowrap">
           {s.total ? <Button size="xs" variant="default" onClick={onOpen}>Timeline</Button> : null}
-          {canAir && (
-            <Button size="xs" variant="default" onClick={() => confirmThen("Put this show on air now?", "Air now",
-              () => run(() => api(`/api/admin/shows/${s.id}/air`, { body: {} }), "On air"), false)}>
-              Air now
-            </Button>
-          )}
-          {!busy && (
-            <Button size="xs" variant="default"
-              onClick={() => run(() => api(`/api/admin/shows/${s.id}/rebuild`, { body: {} }), "Rebuilding…")}>
-              Rebuild
-            </Button>
-          )}
+          {canAir && <AirButtons show={s} />}
+          <EndButton show={s} />
           <Button size="xs" color="red" variant="light" onClick={() => confirmThen(
             `Delete ${s.id}?${s.status === "live" ? " This also stops the broadcast." : ""}`, "Delete",
             () => run(() => api(`/api/admin/shows/${s.id}`, { method: "DELETE" }), "Deleted"),
@@ -96,7 +82,46 @@ function ShowRow({ show: s, onOpen }: { show: ShowSummary; onOpen: () => void })
   );
 }
 
-function TimelineModal({ id, onClose, onAir }: { id: string; onClose: () => void; onAir: () => void }) {
+/** Put a show on air: a stopped show continues where it stopped. */
+function AirButtons({ show: s, onDone }: { show: ShowSummary; onDone?: () => void }) {
+  const { run } = useAdmin();
+  const airFromStart = () => confirmThen("Put this show on air from the start?", "Air now", () => {
+    run(() => api(`/api/admin/shows/${s.id}/air`, { body: {} }), "On air");
+    onDone?.();
+  }, false);
+  if (s.resume_at == null) {
+    return <Button size="xs" variant="default" onClick={() => airFromStart()}>Air now</Button>;
+  }
+  return (
+    <>
+      <Button size="xs" onClick={() => {
+        run(() => api(`/api/admin/shows/${s.id}/resume`, { body: {} }), "Show continued");
+        onDone?.();
+      }}>
+        Continue from {clock(s.resume_at)}
+      </Button>
+    </>
+  );
+}
+
+/** End a live or stopped show for good, so it can no longer be continued. */
+function EndButton({ show: s, onDone }: { show: ShowSummary; onDone?: () => void }) {
+  const { run } = useAdmin();
+  if (s.status !== "live" && s.status !== "stopped") return null;
+  return (
+    <Button size="xs" variant="default" onClick={() => confirmThen(
+      s.status === "live" ? "End this show now? The broadcast stops and listeners are disconnected."
+        : "End this show? It can no longer be continued.",
+      "End show",
+      () => { run(() => api(`/api/admin/shows/${s.id}/end`, { body: {} }), "Show ended"); onDone?.(); },
+      s.status === "live",
+    )}>
+      End
+    </Button>
+  );
+}
+
+function TimelineModal({ id, onClose }: { id: string; onClose: () => void }) {
   const { toast, state } = useAdmin();
   const [show, setShow] = useState<Show | null>(null);
   const audio = useRef<HTMLAudioElement>(null);
@@ -120,6 +145,7 @@ function TimelineModal({ id, onClose, onAir }: { id: string; onClose: () => void
   };
 
   const tl = show?.timeline;
+  const summary = state.shows.find((x) => x.id === id);
   const liveIndex = state.engine.on_air && state.engine.show_id === id ? state.engine.index : -1;
 
   return (
@@ -136,7 +162,12 @@ function TimelineModal({ id, onClose, onAir }: { id: string; onClose: () => void
         </div>
       }>
       <Stack gap="sm">
-        {tl && !state.engine.on_air && <Button size="xs" variant="default" w="fit-content" onClick={onAir}>Air now</Button>}
+        {tl && summary && !state.engine.on_air && summary.status !== "preparing" && summary.status !== "planned" && (
+          <Group gap={6}>
+            <AirButtons show={summary} onDone={onClose} />
+            <EndButton show={summary} onDone={onClose} />
+          </Group>
+        )}
         {tl?.warnings.map((w) => <Alert key={w} color="yellow" variant="light" p="xs">{w}</Alert>)}
         {!tl && <Loader size="sm" />}
         {tl?.sections.map((sec) => (

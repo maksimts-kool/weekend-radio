@@ -158,7 +158,7 @@ function Admin() {
         <AppShell.Main maw={1200} pb={140}>
           <Pane />
         </AppShell.Main>
-        <StatusCard brief={pane === "live"} />
+        {pane !== "live" && <StatusCard />}
       </AppShell>
     </Ctx.Provider>
   );
