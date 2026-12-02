@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ActionIcon, Alert, Badge, Button, Card, Group, Loader, Modal, Stack, Table, Text } from "@mantine/core";
+import { ActionIcon, Alert, Badge, Button, Card, Group, Loader, Modal, Stack, Table, Text, Tooltip } from "@mantine/core";
+import { IconMicrophone2, IconPlayerPlay, IconPlayerPlayFilled, IconPlayerStopFilled, IconTimeline, IconTrash } from "@tabler/icons-react";
 import { api, DAY_LABEL, type Show, type ShowSummary } from "../api";
 import { clock, dateTimeOf, minutes } from "../format";
 import { KIND_COLOR, STATUS_COLOR } from "../theme";
@@ -19,7 +20,7 @@ export function ShowsPane() {
   return (
     <Stack gap="lg">
       <PaneHeader title="Shows" />
-      <Card withBorder padding="lg">
+      <Card withBorder padding="lg" radius="lg">
         {state.shows.length === 0 ? (
           <Text c="dimmed">
             No shows yet. Shows are created automatically a few hours before air time, or use
@@ -52,7 +53,7 @@ function ShowRow({ show: s, onOpen }: { show: ShowSummary; onOpen: () => void })
   return (
     <Table.Tr>
       <Table.Td>
-        {dateTimeOf(s.scheduled_start)}
+        <Text size="sm" ff="monospace">{dateTimeOf(s.scheduled_start)}</Text>
         {s.manual && <Text size="xs" c="dimmed">manual · {DAY_LABEL[s.day]} playlist</Text>}
       </Table.Td>
       <Table.Td>
@@ -64,18 +65,20 @@ function ShowRow({ show: s, onOpen }: { show: ShowSummary; onOpen: () => void })
         {s.progress && <Text size="xs" c="dimmed">{s.progress.stage} {s.progress.done}/{s.progress.total}</Text>}
         {s.error && <Text size="xs" c="red" maw={420}>{s.error}</Text>}
       </Table.Td>
-      <Table.Td>{s.total ? minutes(s.total) : "–"}</Table.Td>
+      <Table.Td><Text size="sm" ff="monospace">{s.total ? minutes(s.total) : "–"}</Text></Table.Td>
       <Table.Td>
         <Group gap={6} justify="flex-end" wrap="nowrap">
-          {s.total ? <Button size="xs" variant="default" onClick={onOpen}>Timeline</Button> : null}
+          {s.total ? <Button size="xs" variant="default" leftSection={<IconTimeline size={14} />} onClick={onOpen}>Timeline</Button> : null}
           {canAir && <AirButtons show={s} />}
           <EndButton show={s} />
-          <Button size="xs" color="red" variant="light" onClick={() => confirmThen(
-            `Delete ${s.id}?${s.status === "live" ? " This also stops the broadcast." : ""}`, "Delete",
-            () => run(() => api(`/api/admin/shows/${s.id}`, { method: "DELETE" }), "Deleted"),
-          )}>
-            Delete
-          </Button>
+          <Tooltip label="Delete">
+            <ActionIcon variant="subtle" color="red" aria-label="Delete" onClick={() => confirmThen(
+              `Delete ${s.id}?${s.status === "live" ? " This also stops the broadcast." : ""}`, "Delete",
+              () => run(() => api(`/api/admin/shows/${s.id}`, { method: "DELETE" }), "Deleted"),
+            )}>
+              <IconTrash size={16} />
+            </ActionIcon>
+          </Tooltip>
         </Group>
       </Table.Td>
     </Table.Tr>
@@ -90,11 +93,11 @@ function AirButtons({ show: s, onDone }: { show: ShowSummary; onDone?: () => voi
     onDone?.();
   }, false);
   if (s.resume_at == null) {
-    return <Button size="xs" variant="default" onClick={() => airFromStart()}>Air now</Button>;
+    return <Button size="xs" variant="default" leftSection={<IconPlayerPlay size={14} />} onClick={() => airFromStart()}>Air now</Button>;
   }
   return (
     <>
-      <Button size="xs" onClick={() => {
+      <Button size="xs" leftSection={<IconPlayerPlay size={14} />} onClick={() => {
         run(() => api(`/api/admin/shows/${s.id}/resume`, { body: {} }), "Show continued");
         onDone?.();
       }}>
@@ -184,7 +187,10 @@ function TimelineModal({ id, onClose }: { id: string; onClose: () => void }) {
                     <Table.Td w={64}><Text size="xs" c="dimmed" ff="monospace">{clock(it.start)}</Text></Table.Td>
                     <Table.Td>
                       {it.type === "announcement" ? (
-                        <Text size="sm" fs="italic" c="grape.2">🎙 {it.text}</Text>
+                        <Group gap={6} wrap="nowrap" align="flex-start">
+                          <IconMicrophone2 size={15} color="var(--mantine-color-grape-4)" style={{ flex: "none", marginTop: 2 }} />
+                          <Text size="sm" fs="italic" c="grape.2">{it.text}</Text>
+                        </Group>
                       ) : (
                         <Text size="sm">
                           {it.title} <Text span c="dimmed">· {it.artist}</Text>
@@ -192,10 +198,11 @@ function TimelineModal({ id, onClose }: { id: string; onClose: () => void }) {
                         </Text>
                       )}
                     </Table.Td>
-                    <Table.Td w={60}><Text size="xs" c="dimmed">{clock(it.duration)}</Text></Table.Td>
+                    <Table.Td w={60}><Text size="xs" c="dimmed" ff="monospace">{clock(it.duration)}</Text></Table.Td>
                     <Table.Td w={40}>
-                      <ActionIcon variant="subtle" onClick={() => preview(it.file)} aria-label="Preview">
-                        {playingFile === it.file ? "■" : "▶"}
+                      <ActionIcon variant="subtle" color="gray" onClick={() => preview(it.file)}
+                        aria-label={playingFile === it.file ? "Stop preview" : "Preview"}>
+                        {playingFile === it.file ? <IconPlayerStopFilled size={14} /> : <IconPlayerPlayFilled size={14} />}
                       </ActionIcon>
                     </Table.Td>
                   </Table.Tr>

@@ -24,3 +24,18 @@ export function minutesRu(seconds: number): string {
   const rest = m % 60;
   return `${Math.floor(m / 60)} ч${rest ? ` ${rest} мин` : ""}`;
 }
+
+/** Countdown without seconds: "1:59 ч", "45 мин". Rounds up so it never shows "0 мин" while time remains. */
+export function hoursRu(seconds: number): string {
+  const m = Math.ceil(Math.max(0, seconds || 0) / 60);
+  /**if (m < 60) return `${m}м`; */
+  return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}ч`;
+}
+
+/** Time until something starts: "2 мин", "1 ч 5 мин", "2 ч". Rounds up so it never says "0 мин" early. */
+export function untilRu(seconds: number): string {
+  const m = Math.max(1, Math.ceil((seconds || 0) / 60));
+  if (m < 60) return `${m} мин`;
+  const rest = m % 60;
+  return `${Math.floor(m / 60)} ч${rest ? ` ${rest} мин` : ""}`;
+}

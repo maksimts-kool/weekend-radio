@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Anchor, Badge, Box, Button, Card, Flex, Group, Paper, Stack, Text, TextInput } from "@mantine/core";
+import { ActionIcon, Badge, Box, Button, Card, Flex, Group, Stack, Text, TextInput, Tooltip } from "@mantine/core";
+import { IconExternalLink, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { api, DAY_LABEL, DAYS, type LibraryEntry } from "../api";
 import { minutes } from "../format";
 import { Cover } from "../Cover";
@@ -18,18 +19,18 @@ export function PlaylistsPane() {
   return (
     <Stack gap="lg">
       <PaneHeader title="Playlists" />
-      <Card withBorder padding="lg">
-        <Text c="dimmed" mb="md" maw={820}>
+      <Card withBorder padding="lg" radius="lg">
+        <Text c="dimmed" size="sm" mb="lg" maw={820}>
           One playlist per two-month period. <b>Friday</b> plays the current period, <b>Saturday</b> the one before,
           <b> Sunday</b> the one before that. When a new period starts, add its playlist and every day moves one step back.
           Until you add it, the newest playlist you have counts as current.
         </Text>
-        <Stack gap="sm">
+        <div className="rows">
           {keys.map((k) => (
             <LibraryRow key={k} period={k} label={labels.get(k) ?? periodLabel(k)} entry={byPeriod.get(k)}
               current={k === state.current_period} future={k > state.current_period} />
           ))}
-        </Stack>
+        </div>
       </Card>
     </Stack>
   );
@@ -64,14 +65,14 @@ function LibraryRow({ period, label, entry, current, future }: {
     () => run(() => api(`/api/admin/library/${period}`, { method: "DELETE" }), "Removed"));
 
   return (
-    <Paper withBorder p="md" bg="dark.6" opacity={future ? 0.6 : 1}
-      style={current ? { borderColor: "var(--mantine-color-teal-7)" } : undefined}>
+    <div className="row" style={{ opacity: future ? 0.6 : 1 }}>
       <Flex gap="md" direction={{ base: "column", sm: "row" }}>
-        <Box w={{ sm: 150 }} style={{ flex: "none" }}>
-          <Text fw={700}>{label}</Text>
-          {(current || future) && <Text size="xs" c="dimmed">{current ? "current period" : "upcoming"}</Text>}
+        <Box w={{ sm: 170 }} style={{ flex: "none" }}>
+          <Text fw={600} ff="monospace" style={{ whiteSpace: "nowrap" }}>{label}</Text>
           <Group gap={4} mt={6}>
-            {plays.map((d) => <Badge key={d} size="sm" variant="light" color={DAY_COLOR[d]}>{DAY_LABEL[d]}</Badge>)}
+            {current && <Badge size="sm" variant="light" tt="none" fw={500}>current</Badge>}
+            {future && <Badge size="sm" variant="light" color="gray" tt="none" fw={500}>upcoming</Badge>}
+            {plays.map((d) => <Badge key={d} size="sm" variant="dot" color={DAY_COLOR[d]} tt="none" fw={500}>{DAY_LABEL[d]}</Badge>)}
           </Group>
         </Box>
         <Stack gap="sm" miw={0} style={{ flex: 1 }}>
@@ -83,12 +84,23 @@ function LibraryRow({ period, label, entry, current, future }: {
                 <Text size="sm" c="dimmed">
                   {entry.track_count ? `${entry.track_count} songs · ${minutes(entry.duration)}` : "Not checked yet"}
                   {entry.duration > 2.2 * 3600 && " · longer than a show: songs rotate week to week"}
-                  {" · "}<Anchor href={entry.url} target="_blank" rel="noreferrer" size="sm">open ↗</Anchor>
                 </Text>
               </Box>
-              <Group gap={6} wrap="nowrap">
-                <Button size="xs" variant="default" onClick={refresh} disabled={busy}>Re-check</Button>
-                <Button size="xs" color="red" variant="light" onClick={remove} disabled={busy}>Remove</Button>
+              <Group gap={4} wrap="nowrap">
+                <Tooltip label="Open on YouTube Music">
+                  <ActionIcon component="a" href={entry.url} target="_blank" rel="noreferrer" variant="subtle" color="gray"
+                    aria-label="Open on YouTube Music"><IconExternalLink size={16} /></ActionIcon>
+                </Tooltip>
+                <Tooltip label="Re-check">
+                  <ActionIcon variant="subtle" color="gray" onClick={refresh} disabled={busy} aria-label="Re-check">
+                    <IconRefresh size={16} />
+                  </ActionIcon>
+                </Tooltip>
+                <Tooltip label="Remove">
+                  <ActionIcon variant="subtle" color="red" onClick={remove} disabled={busy} aria-label="Remove">
+                    <IconTrash size={16} />
+                  </ActionIcon>
+                </Tooltip>
               </Group>
             </Group>
           ) : (
@@ -103,6 +115,6 @@ function LibraryRow({ period, label, entry, current, future }: {
           </form>
         </Stack>
       </Flex>
-    </Paper>
+    </div>
   );
 }

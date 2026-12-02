@@ -44,7 +44,7 @@ export function LogPane() {
       <PaneHeader title="Log">
         <Checkbox label="Follow" checked={follow} onChange={(e) => setFollow(e.currentTarget.checked)} />
       </PaneHeader>
-      <Card withBorder padding={0}>
+      <Card withBorder padding={0} radius="lg">
         <ScrollArea h="70vh" viewportRef={viewport}>
           <Code block bg="transparent" fz="xs" style={{ whiteSpace: "pre-wrap" }}>
             {lines.map((l, i) => (

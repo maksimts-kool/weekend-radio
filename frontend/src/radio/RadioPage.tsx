@@ -1,24 +1,35 @@
 import { useEffect, useRef, useState } from "react";
+import { Button, CopyButton, Loader, Slider, Tooltip } from "@mantine/core";
 import {
-  ActionIcon, Badge, Blockquote, Box, Button, Card, Center, Code, Container, CopyButton, Flex, Group, Image,
-  Loader, Paper, Progress, SimpleGrid, Slider, Stack, Text, Title,
-} from "@mantine/core";
+  IconBroadcast, IconCalendarEvent, IconCheck, IconCopy, IconHeadphones, IconHistory, IconMicrophone2,
+  IconMusic, IconPlayerPauseFilled, IconPlayerPlayFilled, IconPlaylist, IconSparkles, IconTimeline,
+  IconVolume, IconVolume2, IconVolume3, IconWorld,
+  type Icon,
+} from "@tabler/icons-react";
 import type { Item, NowPayload, Section } from "../api";
 import { clock } from "../format";
 import { Cover } from "../Cover";
-import { KIND_COLOR } from "../theme";
-import { DAY_RU, dayMonthRu, minutesRu, plural, timeRu } from "./ru";
+import { DAY_RU, dayMonthRu, hoursRu, minutesRu, plural, timeRu, untilRu } from "./ru";
 import { useNowPlaying, useTick } from "./useNowPlaying";
-import "./timeline.css";
+import "./radio.css";
 
 const STREAM_PATH = "/stream";
 
+const KIND_RU: Record<Section["kind"], string> = { playlist: "Из плейлиста", related: "Похожие треки" };
+const KIND_SHORT: Record<Section["kind"], string> = { playlist: "Плейлист", related: "Похожие" };
+// "related" is a lighter shade of the brand blue so it stays readable on the dark background.
+const KIND_HEX: Record<Section["kind"] | "voice", string> = { playlist: "#01f5a9", related: "#5aa2ff", voice: "#b197fc" };
+const KIND_ICON: Record<Section["kind"], Icon> = { playlist: IconMusic, related: IconSparkles };
+
+const css = (vars: Record<string, string | number>) => vars as React.CSSProperties;
+
 export function RadioPage() {
   const { data, clockOffset } = useNowPlaying();
-  const now = () => Date.now() / 1000 + clockOffset;
+  const now = Date.now() / 1000 + clockOffset;
   useTick(250);
 
   const player = usePlayer(!!data?.on_air);
+  const [heroVisible, heroRef] = useInView();
 
   useEffect(() => {
     document.documentElement.lang = "ru";
@@ -29,64 +40,132 @@ export function RadioPage() {
 
   if (!data) {
     return (
-      <Center h="60vh">
-        <Group gap="sm"><Loader size="sm" /><Text c="dimmed">Настраиваемся на волну…</Text></Group>
-      </Center>
+      <div className="radio" style={{ display: "grid", placeItems: "center" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, color: "var(--muted)" }}>
+          <Loader size="sm" type="bars" color="#01d5eb" /> Настраиваемся на волну…
+        </div>
+      </div>
     );
   }
 
+  const live = data.on_air && data.show && data.now ? data : null;
+
   return (
-    <Container size="md" py="xl">
-      <Stack gap="lg">
-        <Header data={data} />
-        {data.on_air && data.show && data.now ? (
+    <div className="radio" data-bar={live ? "" : undefined}>
+      <div className="r-wrap">
+        <TopBar data={data} />
+        {live ? (
           <>
-            <NowPlaying data={data} now={now()} player={player} />
-            <ShowTimeline data={data} now={now()} />
-            <SimpleGrid cols={{ base: 1, sm: 2 }}>
-              <Card withBorder padding="lg">
-                <Title order={4} mb="md">Далее в эфире</Title>
-                <TrackList items={data.up_next ?? []} empty="Это последний трек сегодняшнего эфира." />
-              </Card>
-              <Card withBorder padding="lg">
-                <Title order={4} mb="md">Недавно звучали</Title>
-                <TrackList items={data.recent ?? []} empty="Эфир только начался." />
-              </Card>
-            </SimpleGrid>
+            <div ref={heroRef}><NowPlaying data={live} now={now} player={player} /></div>
+            <ShowTimeline data={live} now={now} />
+            <div className="r-cols">
+              <section className="r-section">
+                <Head icon={IconPlaylist} title="Далее в эфире" />
+                <TrackList items={live.up_next ?? []} empty="Это последний трек сегодняшнего эфира." numbered />
+              </section>
+              <section className="r-section">
+                <Head icon={IconHistory} title="Недавно звучали" />
+                <TrackList items={live.recent ?? []} empty="Эфир только начался." />
+              </section>
+            </div>
           </>
         ) : (
-          <OffAir data={data} now={now()} />
+          <NextShow data={data} now={now} />
         )}
         <Schedule data={data} />
-        <StreamFooter />
-      </Stack>
-    </Container>
+        <Footer data={data} />
+      </div>
+      {live && <PlayerBar data={live} now={now} player={player} shown={!heroVisible} />}
+    </div>
   );
 }
 
-// ---------------------------------------------------------------- header
+// ---------------------------------------------------------------- shared bits
 
-function Header({ data }: { data: NowPayload }) {
+/** Whether the element is on screen; starts as true so nothing flashes in on load. */
+function useInView(): [boolean, (el: HTMLElement | null) => void] {
+  const [visible, setVisible] = useState(true);
+  const observer = useRef<IntersectionObserver | null>(null);
+  const ref = (el: HTMLElement | null) => {
+    observer.current?.disconnect();
+    if (!el) return;
+    observer.current = new IntersectionObserver(([e]) => setVisible(e.isIntersecting), { rootMargin: "-72px 0px 0px 0px" });
+    observer.current.observe(el);
+  };
+  useEffect(() => () => observer.current?.disconnect(), []);
+  return [visible, ref];
+}
+
+function Head({ icon: I, title, side }: { icon: Icon; title: string; side?: React.ReactNode }) {
   return (
-    <Group justify="space-between" wrap="nowrap" align="center">
-      <Group gap="md" wrap="nowrap" miw={0}>
-        <Image src="/logo.png" alt="SBA" h={{ base: 44, sm: 64 }} w="auto" fit="contain" />
-        <Box miw={0}>
-          <Title order={2} fz={{ base: 20, sm: 26 }}>{data.station.name}</Title>
-          <Text c="dimmed" size="sm" visibleFrom="xs">{data.station.tagline}</Text>
-        </Box>
-      </Group>
-      <Stack gap={4} align="flex-end" style={{ flex: "none" }}>
-        <Badge size="lg" color={data.on_air ? "red" : "gray"} variant={data.on_air ? "filled" : "light"}>
-          {data.on_air ? "В эфире" : "Не в эфире"}
-        </Badge>
+    <div className="r-head">
+      <h2><I size={22} stroke={1.8} />{title}</h2>
+      {side && <div className="r-head-side">{side}</div>}
+    </div>
+  );
+}
+
+function PlayButton({ player, size = 72 }: { player: Player; size?: number }) {
+  const icon = Math.round(size * 0.4);
+  return (
+    <button className="r-play" style={css({ "--s": `${size}px` })} onClick={player.toggle}
+      aria-label={player.playing ? "Пауза" : "Слушать эфир"}>
+      {player.playing
+        ? <IconPlayerPauseFilled size={icon} />
+        : <IconPlayerPlayFilled size={icon} style={{ marginLeft: size * 0.04 }} />}
+    </button>
+  );
+}
+
+/** Tiny equaliser shown while the listener is playing the stream. */
+const EQ_MS = [620, 820, 540, 900];
+const Eq = () => (
+  <span className="r-eq" aria-hidden>
+    {EQ_MS.map((t, i) => <i key={i} style={css({ "--t": `${t}ms`, "--d": `${-i * 170}ms` })} />)}
+  </span>
+);
+
+function VolumeControl({ player }: { player: Player }) {
+  const V = player.volume === 0 ? IconVolume3 : player.volume < 0.5 ? IconVolume2 : IconVolume;
+  return (
+    <div className="r-volume">
+      <V size={20} />
+      <Slider w={110} size="sm" color="#01d5eb" min={0} max={1} step={0.01} value={player.volume}
+        onChange={player.setVolume} label={null} aria-label="Громкость" />
+    </div>
+  );
+}
+
+/** What is playing right now, as a label + colour + icon. */
+function kindOf(item: Item, sec: Section | undefined) {
+  if (item.type === "announcement") {
+    return item.kind === "jingle"
+      ? { label: "Позывной", color: KIND_HEX.voice, icon: IconBroadcast }
+      : { label: "Голос эфира", color: KIND_HEX.voice, icon: IconMicrophone2 };
+  }
+  const k = sec?.kind ?? "playlist";
+  return { label: KIND_RU[k], color: KIND_HEX[k], icon: KIND_ICON[k] };
+}
+
+// ---------------------------------------------------------------- top bar
+
+function TopBar({ data }: { data: NowPayload }) {
+  return (
+    <header className="r-top">
+      <a className="r-brand" href="/">
+        <img src="/logo.png" alt="SBA" />
+        <span className="r-wordmark">{data.station.name}</span>
+      </a>
+      <div className="r-top-right">
         {data.on_air && (
-          <Text size="sm" c="dimmed" style={{ whiteSpace: "nowrap" }}>
-            {data.listeners} {plural(data.listeners, ["слушатель", "слушателя", "слушателей"])}
-          </Text>
+          <span className="r-listeners" title="Слушают сейчас">
+            <IconHeadphones size={16} />
+            {data.listeners}
+          </span>
         )}
-      </Stack>
-    </Group>
+        <span className="r-live" data-on={data.on_air || undefined}>{data.on_air ? "В эфире" : "Не в эфире"}</span>
+      </div>
+    </header>
   );
 }
 
@@ -160,177 +239,167 @@ function usePlayer(onAir: boolean) {
 
 type Player = ReturnType<typeof usePlayer>;
 
-const PlayIcon = () => (
-  <svg viewBox="0 0 24 24" width="28" height="28"><path fill="currentColor" d="M8 5.5v13a1 1 0 0 0 1.5.86l10.6-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z" /></svg>
-);
-const PauseIcon = () => (
-  <svg viewBox="0 0 24 24" width="26" height="26"><rect x="6" y="5" width="4.2" height="14" rx="1.2" fill="currentColor" /><rect x="13.8" y="5" width="4.2" height="14" rx="1.2" fill="currentColor" /></svg>
-);
-const VolumeIcon = () => (
-  <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M4 9v6h4l5 4V5L8 9H4Zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4Z" /></svg>
-);
-
 // ---------------------------------------------------------------- now playing
-
-const KIND_RU: Record<Section["kind"], string> = { playlist: "Из плейлиста", related: "Похожие треки" };
 
 function NowPlaying({ data, now, player }: { data: NowPayload; now: number; player: Player }) {
   const item = data.now!;
-  const show = data.show!;
-  const sec = show.sections.find((s) => s.index === item.section);
+  const sec = data.show!.sections.find((s) => s.index === item.section);
+  const kind = kindOf(item, sec);
   const isVoice = item.type === "announcement";
+  const isJingle = isVoice && item.kind === "jingle";
   const elapsed = Math.min(item.duration, Math.max(0, now - item.started_at));
+  const K = kind.icon;
 
   return (
-    <Card withBorder padding="xl">
-      <Flex gap="xl" direction={{ base: "column", sm: "row" }} align={{ base: "center", sm: "center" }}>
-        <Box w={{ base: 240, sm: 260 }} style={{ flex: "none" }}>
-          {!isVoice && item.thumbnail ? (
-            <Cover src={item.thumbnail} size="100%" radius="md" />
-          ) : (
-            <Paper bg="dark.5" radius="md" style={{ aspectRatio: "1" }}>
-              <Center h="100%"><Image src="/logo.png" alt="" w="55%" /></Center>
-            </Paper>
-          )}
-        </Box>
+    <section className="r-hero">
+      <div className={!isVoice && item.thumbnail ? "r-cover" : "r-cover r-cover-logo"} key={`c${item.index}`}>
+        {!isVoice && item.thumbnail ? <Cover src={item.thumbnail} size="100%" /> : <img src="/logo.png" alt="" />}
+      </div>
 
-        <Stack gap="xs" miw={0} w="100%">
-          <Group gap="xs">
-            <Badge variant="light" color={isVoice ? KIND_COLOR.voice : KIND_COLOR[sec?.kind ?? "playlist"]}>
-              {isVoice ? (item.kind === "jingle" ? "Позывной" : "Голос эфира") : sec ? KIND_RU[sec.kind] : ""}
-            </Badge>
-            {!isVoice && sec?.kind === "related" && <Text size="sm" c="dimmed">{sec.subtitle}</Text>}
-          </Group>
-          <Title order={1} style={{ overflowWrap: "anywhere" }}>
-            {isVoice && item.kind === "jingle" ? data.station.name : item.title}
-          </Title>
-          {!isVoice && <Text size="xl" c="dimmed">{item.artist}</Text>}
-          {isVoice && item.kind !== "jingle" && item.text && (
-            <Blockquote color={KIND_COLOR.voice} p="sm" mt="xs">{item.text}</Blockquote>
-          )}
+      <div>
+        <div className="r-eyebrow">
+          <span className="r-kind" style={css({ "--c": kind.color })}><K size={15} stroke={2} />{kind.label}</span>
+        </div>
+        <div key={`t${item.index}`}>
+          <h1 className="r-title">{isJingle ? data.station.name : item.title}</h1>
+          {!isVoice && <p className="r-artist">{item.artist}</p>}
+          {!isVoice && sec?.kind === "related" && <p className="r-note">{sec.subtitle}</p>}
+          {isVoice && !isJingle && item.text && <blockquote className="r-quote">{item.text}</blockquote>}
+        </div>
 
-          <Box mt="md">
-            <Progress value={(elapsed / item.duration) * 100} size="sm" transitionDuration={0} />
-            <Group justify="space-between" mt={6}>
-              <Text size="xs" c="dimmed" ff="monospace">{clock(elapsed)}</Text>
-              <Text size="xs" c="dimmed" ff="monospace">-{clock(item.duration - elapsed)}</Text>
-            </Group>
-          </Box>
+        <div className="r-progress">
+          <div className="r-track-bar"><i style={{ width: `${(elapsed / item.duration) * 100}%` }} /></div>
+          <div className="r-times r-mono">
+            <span>{clock(elapsed)}</span>
+            <span>-{clock(item.duration - elapsed)}</span>
+          </div>
+        </div>
 
-          <Group gap="lg" mt="sm">
-            <Group gap="sm">
-              <ActionIcon size={56} radius="xl" onClick={player.toggle} aria-label={player.playing ? "Пауза" : "Слушать"}>
-                {player.playing ? <PauseIcon /> : <PlayIcon />}
-              </ActionIcon>
-              <Text fw={600}>{player.playing ? "Вы слушаете эфир" : "Слушать эфир"}</Text>
-            </Group>
-            <Group gap="xs" c="dimmed">
-              <VolumeIcon />
-              <Slider w={120} min={0} max={1} step={0.01} value={player.volume} onChange={player.setVolume}
-                label={null} aria-label="Громкость" />
-            </Group>
-          </Group>
-          <Text size="sm" c="dimmed" mih={20}>{player.message}</Text>
-        </Stack>
-      </Flex>
-    </Card>
+        <div className="r-actions">
+          <PlayButton player={player} />
+          <div style={{ minWidth: 0 }}>
+            <strong style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              {player.playing ? "Вы слушаете эфир" : "Слушать эфир"}
+              {player.playing && <Eq />}
+            </strong>
+            <small>{player.message}</small>
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }
+
+// ---------------------------------------------------------------- show timeline
+
+const tracksRu = (n: number) => `${n} ${plural(n, ["трек", "трека", "треков"])}`;
 
 function ShowTimeline({ data, now }: { data: NowPayload; now: number }) {
   const show = data.show!;
-  const pos = Math.max(0, now - show.started_at);
-  const pl = show.playlist;
+  const pos = Math.min(show.total, Math.max(0, now - show.started_at));
   const secs = show.sections;
-  const left = Math.max(0, show.total - pos);
+  const pl = show.playlist;
   // Each section runs until the next one starts (announcements between them included).
   const segEnd = (i: number) => (i + 1 < secs.length ? secs[i + 1].start : show.total);
+  const stateOf = (i: number) => (pos >= segEnd(i) ? "done" : pos >= secs[i].start ? "active" : "next");
+  const status = (i: number) => {
+    const st = stateOf(i);
+    if (st === "active") return `сейчас · ещё ${minutesRu(segEnd(i) - pos)}`;
+    if (st === "next") return `через ${untilRu(secs[i].start - pos)}`;
+    return "прозвучало";
+  };
+
   return (
-    <Card withBorder padding="lg">
-      <Group justify="space-between" align="flex-start" mb="lg" wrap="nowrap">
-        <Box miw={0}>
-          <Title order={4}>Сегодня в эфире</Title>
-          <Text size="sm" c="dimmed">
-            {[pl.name, minutesRu(show.total)].filter(Boolean).join(" · ")}
-          </Text>
-        </Box>
-        <Box ta="right" style={{ flex: "none" }}>
-          <Text size="xs" c="dimmed" tt="uppercase" fw={600}>До конца эфира</Text>
-          <Text fz={26} fw={700} ff="monospace" lh={1.2}>{clock(left)}</Text>
-        </Box>
-      </Group>
-      <Box>
+    <section className="r-section">
+      <Head icon={IconTimeline} title="Сегодняшний эфир"
+        side={<>До конца <b className="r-grad">{hoursRu(show.total - pos)}</b></>} />
+      <p className="r-show-meta">
+        {[pl.name, minutesRu(show.total), pl.rotating && `${pl.track_count} из ${pl.total_tracks} треков плейлиста`]
+          .filter(Boolean).join(" · ")}
+      </p>
+
+      <div className="r-chapters">
         {secs.map((s, i) => {
           const end = segEnd(i);
-          const state = pos >= end ? "done" : pos >= s.start ? "active" : "next";
-          const fill = state === "done" ? 100 : state === "active" ? ((pos - s.start) / Math.max(1, end - s.start)) * 100 : 0;
-          const c = `var(--mantine-color-${KIND_COLOR[s.kind]}-6)`;
-          return (
-            <div key={s.index} className="tl-row" data-state={state} style={{ "--c": c } as React.CSSProperties}>
-              <div className="tl-rail">
-                <span className="tl-dot" data-state={state} />
-                <div className="tl-line"><div className="tl-fill" style={{ height: `${fill}%` }} /></div>
-              </div>
-              <div className="tl-body">
-                <Group justify="space-between" wrap="nowrap" gap="sm">
-                  <Group gap="xs" miw={0}>
-                    <Text fw={600} size="sm">{KIND_RU[s.kind]}</Text>
-                    <Text size="sm" c="dimmed">{minutesRu(end - s.start)}</Text>
-                  </Group>
-                  {state === "active" && (
-                    <Badge variant="light" color={KIND_COLOR[s.kind]} style={{ flex: "none" }}>
-                      Сейчас
-                    </Badge>
-                  )}
-                  {state === "next" && (
-                    <Text size="sm" c="dimmed" ff="monospace" style={{ flex: "none" }}>через {clock(s.start - pos)}</Text>
-                  )}
-                </Group>
-                <Text size="sm" c="dimmed">
-                  {s.kind === "related" && `${s.subtitle} · `}{s.tracks} {plural(s.tracks, ["трек", "трека", "треков"])}
-                </Text>
-              </div>
+          const share = (end - s.start) / show.total;
+          const fill = Math.min(1, Math.max(0, (pos - s.start) / Math.max(1, end - s.start)));
+          const state = stateOf(i);
+          const K = KIND_ICON[s.kind];
+          // Kept short: what it is (the artists for "related") and when.
+          const details = (
+            <div className="r-tip">
+              <b>{s.kind === "related" ? s.subtitle : KIND_RU[s.kind]}</b>
+              <span className="r-mono">{timeRu(show.started_at + s.start)}–{timeRu(show.started_at + end)}</span>
             </div>
           );
+          return (
+            <Tooltip key={s.index} label={details} multiline maw={300} withArrow color="#0f2329"
+              events={{ hover: true, focus: true, touch: true }}>
+              <div className="r-chap" data-state={state} data-wide={share > 0.14 || undefined} tabIndex={0}
+                aria-label={`${KIND_RU[s.kind]}, ${tracksRu(s.tracks)}, ${status(i)}`}
+                style={css({ flexGrow: end - s.start, "--c": KIND_HEX[s.kind] })}>
+                <i className="r-chap-fill" style={{ width: `${fill * 100}%` }} />
+                <span className="r-chap-label">
+                  <span className="r-chap-name"><K size={16} stroke={2} /><em>{KIND_SHORT[s.kind]}</em></span>
+                  <small className="r-mono">{status(i)}</small>
+                </span>
+              </div>
+            </Tooltip>
+          );
         })}
-        <div className="tl-row" style={{ "--c": "var(--mantine-color-dark-2)" } as React.CSSProperties}>
-          <div className="tl-rail"><span className="tl-dot" data-state="end" /></div>
-          <div className="tl-body" style={{ paddingBottom: 0 }}>
-            <Text fw={600} size="sm">Конец эфира <Text span c="dimmed" fw={400}>~{timeRu(show.started_at + show.total)}</Text></Text>
-          </div>
-        </div>
-      </Box>
-      {pl.rotating && (
-        <Text size="sm" c="dimmed" mt="md">Сегодня {pl.track_count} из {pl.total_tracks} треков плейлиста</Text>
-      )}
-    </Card>
+      </div>
+
+      {/* Clock time each section starts, under its block. */}
+      <div className="r-marks r-mono">
+        {secs.map((s, i) => (
+          <span key={s.index} style={{ left: `${(s.start / show.total) * 100}%` }}
+            data-minor={(segEnd(i) - s.start) / show.total < 0.1 || undefined}>
+            {timeRu(show.started_at + s.start)}
+          </span>
+        ))}
+        <span data-end style={{ left: "100%" }}>{timeRu(show.started_at + show.total)}</span>
+      </div>
+
+      <div className="r-legend">
+        {(["playlist", "related"] as const).map((k) => {
+          const K = KIND_ICON[k];
+          return (
+            <span key={k}>
+              <K size={16} stroke={2} style={{ color: KIND_HEX[k] }} />
+              {KIND_RU[k]}
+            </span>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
-function TrackList({ items, empty }: { items: Item[]; empty: string }) {
-  if (!items.length) return <Text size="sm" c="dimmed">{empty}</Text>;
+function TrackList({ items, empty, numbered }: { items: Item[]; empty: string; numbered?: boolean }) {
+  if (!items.length) return <p className="r-empty">{empty}</p>;
   return (
-    <Stack gap="sm">
+    <ol className="r-list">
       {items.map((t, i) => (
-        <Group key={`${t.video_id ?? t.title}-${i}`} gap="sm" wrap="nowrap">
-          <Cover src={t.thumbnail} size={44} />
-          <Box miw={0} style={{ flex: 1 }}>
-            <Text fw={600} size="sm" truncate>{t.title}</Text>
-            <Group gap={6} wrap="nowrap">
-              <Text size="xs" c="dimmed" truncate>{t.artist}</Text>
-              {t.source === "related" && <Badge size="xs" variant="light" color={KIND_COLOR.related}>похожий</Badge>}
-            </Group>
-          </Box>
-          <Text size="xs" c="dimmed" ff="monospace">{clock(t.duration)}</Text>
-        </Group>
+        <li key={`${t.video_id ?? t.title}-${i}`} className="r-row" data-plain={!numbered || undefined}>
+          {numbered && <span className="r-idx r-mono">{String(i + 1).padStart(2, "0")}</span>}
+          <Cover src={t.thumbnail} size={48} />
+          <div style={{ minWidth: 0 }}>
+            <b>{t.title}</b>
+            <span className="r-sub">
+              <em>{t.artist}</em>
+              {t.source === "related" && <span className="r-tag"><IconSparkles size={12} />похожий</span>}
+            </span>
+          </div>
+          <span className="r-dur r-mono">{clock(t.duration)}</span>
+        </li>
       ))}
-    </Stack>
+    </ol>
   );
 }
 
 // ---------------------------------------------------------------- off air
 
-function OffAir({ data, now }: { data: NowPayload; now: number }) {
+function NextShow({ data, now }: { data: NowPayload; now: number }) {
   const n = data.next_show;
   let left = n ? Math.max(0, new Date(n.starts_at).getTime() / 1000 - now) : 0;
   const d = Math.floor(left / 86400); left -= d * 86400;
@@ -344,75 +413,115 @@ function OffAir({ data, now }: { data: NowPayload; now: number }) {
     [pad(m), "мин"],
     [pad(s), "сек"],
   ];
+
   return (
-    <Card withBorder padding="xl">
-      <Stack align="center" gap="md" ta="center">
-        <Text size="sm" c="dimmed" tt="uppercase" fw={600}>Сейчас мы не в эфире</Text>
-        <Title order={2}>{n ? "До следующего эфира" : "Эфиры пока не запланированы"}</Title>
-        {n && (
+    <section className="r-hero">
+      <div className="r-cover r-cover-logo"><img src="/logo.png" alt="" /></div>
+      <div>
+        <div className="r-eyebrow"><span className="r-live">Сейчас не в эфире</span></div>
+        {n ? (
           <>
-            <SimpleGrid cols={4} spacing="sm" w="100%" maw={440}>
+            <h1 className="r-title">Следующий эфир — {DAY_RU[n.day].toLowerCase()}, {timeRu(n.starts_at)}</h1>
+            <p className="r-artist">
+              {dayMonthRu(n.starts_at)}{n.playlist_name && <> · {n.playlist_name}</>} · {minutesRu(n.duration_min * 60)}
+            </p>
+            <div className="r-countdown">
               {units.map(([value, label]) => (
-                <Paper key={label} withBorder p="sm" bg="dark.6">
-                  <Text fz={32} fw={700} ff="monospace" lh={1.2}>{value}</Text>
-                  <Text size="xs" c="dimmed" tt="uppercase">{label}</Text>
-                </Paper>
+                <div key={label} className="r-cd"><b>{value}</b><span>{label}</span></div>
               ))}
-            </SimpleGrid>
-            <Text c="dimmed">
-              <Text span fw={700} c="bright">{DAY_RU[n.day]}</Text>, {dayMonthRu(n.starts_at)}, в{" "}
-              <Text span fw={700} c="bright">{timeRu(n.starts_at)}</Text>
-            </Text>
+            </div>
           </>
+        ) : (
+          <h1 className="r-title">Эфиры пока не запланированы</h1>
         )}
-      </Stack>
-    </Card>
+      </div>
+    </section>
   );
 }
+
+// ---------------------------------------------------------------- schedule
 
 function Schedule({ data }: { data: NowPayload }) {
-  const nextDay = data.next_show?.day;
+  const liveDay = data.on_air ? data.show?.day : undefined;
+  const nextDay = data.on_air ? undefined : data.next_show?.day;
   return (
-    <Card withBorder padding="lg">
-      <Group justify="space-between" mb="md">
-        <Title order={4}>Расписание эфиров</Title>
-        <Text size="sm" c="dimmed">Время указано по вашему часовому поясу</Text>
-      </Group>
-      <SimpleGrid cols={{ base: 1, sm: 3 }}>
+    <section className="r-section">
+      <Head icon={IconCalendarEvent} title="Расписание"
+        side={<><IconWorld size={15} />Время по вашему часовому поясу</>} />
+      <ul className="r-sched">
         {data.schedule.map((d) => {
-          const isNext = d.day === nextDay && !data.on_air;
+          const isLive = d.day === liveDay;
+          const isNext = d.day === nextDay;
           return (
-            <Paper key={d.day} withBorder p="md" bg="dark.6" opacity={d.enabled ? 1 : 0.5}
-              style={isNext ? { borderColor: "var(--mantine-primary-color-filled)" } : undefined}>
-              <Group justify="space-between">
-                <Text fw={700}>{DAY_RU[d.day]}</Text>
-                {isNext && <Badge size="sm" variant="light">Следующий</Badge>}
-              </Group>
-              <Text fz={26} fw={700} ff="monospace">{d.enabled && d.next_start ? timeRu(d.next_start) : "—"}</Text>
-              <Text size="sm">{d.enabled ? d.playlist_name || "Плейлист скоро появится" : "Эфира нет"}</Text>
-              {d.enabled && (
-                <Text size="sm" c="dimmed">{minutesRu(d.duration_min * 60)}</Text>
-              )}
-              {d.enabled && d.next_start && <Text size="xs" c="dimmed" mt="xs">Ближайший: {dayMonthRu(d.next_start)}</Text>}
-            </Paper>
+            <li key={d.day} className="r-sched-row" data-off={!d.enabled || undefined} data-hl={isLive || isNext || undefined}>
+              <div className="r-sched-day">{DAY_RU[d.day]}</div>
+              <div className={isLive || isNext ? "r-sched-time r-grad" : "r-sched-time"}>
+                {d.enabled && d.next_start ? timeRu(d.next_start) : "—"}
+              </div>
+              <div className="r-sched-info">
+                <b>{d.enabled ? d.playlist_name || "Плейлист скоро появится" : "Эфира нет"}</b>
+                {d.enabled && (
+                  <span>{minutesRu(d.duration_min * 60)}{d.next_start && ` · ближайший ${dayMonthRu(d.next_start)}`}</span>
+                )}
+              </div>
+              <div className="r-sched-tag">
+                {isLive && <span className="r-pill" data-live><IconBroadcast size={13} />В эфире</span>}
+                {isNext && <span className="r-pill">Следующий</span>}
+              </div>
+            </li>
           );
         })}
-      </SimpleGrid>
-    </Card>
+      </ul>
+    </section>
   );
 }
 
-function StreamFooter() {
+function Footer({ data }: { data: NowPayload }) {
   const url = `${location.origin}${STREAM_PATH}`;
   return (
-    <Group justify="center" gap="sm" py="md">
-      <Text size="sm" c="dimmed">Слушать в своём плеере:</Text>
-      <Code>{url}</Code>
-      <CopyButton value={url}>
-        {({ copied, copy }) => (
-          <Button size="xs" variant="default" onClick={copy}>{copied ? "Скопировано" : "Копировать"}</Button>
-        )}
-      </CopyButton>
-    </Group>
+    <footer className="r-foot">
+      <p className="r-foot-tag">{data.station.tagline || data.station.name}</p>
+      <div className="r-stream">
+        Слушать в своём плеере
+        <code>{url}</code>
+        <CopyButton value={url}>
+          {({ copied, copy }) => (
+            <Button size="xs" variant="light" color="#01d5eb" onClick={copy}
+              leftSection={copied ? <IconCheck size={14} /> : <IconCopy size={14} />}>
+              {copied ? "Скопировано" : "Копировать"}
+            </Button>
+          )}
+        </CopyButton>
+      </div>
+    </footer>
+  );
+}
+
+// ---------------------------------------------------------------- sticky player bar
+
+function PlayerBar({ data, now, player, shown }: { data: NowPayload; now: number; player: Player; shown: boolean }) {
+  const item = data.now!;
+  const isVoice = item.type === "announcement";
+  const elapsed = Math.min(item.duration, Math.max(0, now - item.started_at));
+  const title = isVoice ? kindOf(item, undefined).label : item.title;
+  return (
+    <div className="r-player" data-shown={shown || undefined} aria-hidden={!shown}>
+      <span className="r-player-progress" style={{ width: `${(elapsed / item.duration) * 100}%` }} />
+      <div className="r-wrap r-player-in">
+        <PlayButton player={player} size={46} />
+        {!isVoice && item.thumbnail
+          ? <Cover src={item.thumbnail} size={44} />
+          : <img src="/logo.png" alt="" style={{ height: 44, width: "auto" }} />}
+        <div className="r-player-meta">
+          <b>{title}</b>
+          <span>
+            <span className="r-live" data-on style={{ fontSize: 10 }}>Live</span>
+            <em>{isVoice ? data.station.name : item.artist}</em>
+            {player.playing && <Eq />}
+          </span>
+        </div>
+        <VolumeControl player={player} />
+      </div>
+    </div>
   );
 }

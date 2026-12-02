@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Button, Card, Checkbox, Code, Group, NumberInput, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title,
 } from "@mantine/core";
+import { IconDeviceFloppy, IconPlayerPlay } from "@tabler/icons-react";
 import { api, type Settings } from "../api";
 import { useAdmin } from "./ctx";
 import { PaneHeader, toNumber } from "./ui";
@@ -58,14 +59,14 @@ export function SettingsPane() {
   return (
     <Stack gap="lg">
       <PaneHeader title="Settings">
-        <Button disabled={!dirty}
+        <Button disabled={!dirty} leftSection={<IconDeviceFloppy size={16} />}
           onClick={() => run(() => api("/api/admin/settings", { method: "PUT", body: form }), "Settings saved")}>
           Save settings
         </Button>
       </PaneHeader>
 
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg">
-        <Card withBorder padding="lg">
+        <Card withBorder padding="lg" radius="lg">
           <Stack gap="sm">
             <Title order={4}>Station</Title>
             <TextInput label="Name" maxLength={200} value={form.station_name}
@@ -83,7 +84,7 @@ export function SettingsPane() {
           </Stack>
         </Card>
 
-        <Card withBorder padding="lg">
+        <Card withBorder padding="lg" radius="lg">
           <Stack gap="sm">
             <Title order={4}>Voice</Title>
             <SimpleGrid cols={2}>
@@ -113,13 +114,14 @@ export function SettingsPane() {
             )}
             <Textarea label="Try the voice" autosize minRows={2} value={voiceText}
               onChange={(e) => setVoiceText(e.currentTarget.value)} />
-            <Button variant="default" w="fit-content" onClick={testVoice} loading={voiceBusy}>▶ Play sample</Button>
+            <Button variant="default" w="fit-content" onClick={testVoice} loading={voiceBusy}
+              leftSection={<IconPlayerPlay size={16} />}>Play sample</Button>
             <audio ref={audio} hidden />
           </Stack>
         </Card>
       </SimpleGrid>
 
-      <Card withBorder padding="lg">
+      <Card withBorder padding="lg" radius="lg">
         <Title order={4}>Related songs</Title>
         <Text size="sm" c="dimmed" mb="md">
           Which services suggest songs for the related sections when a playlist is shorter than the show.
@@ -153,7 +155,7 @@ export function SettingsPane() {
         </SimpleGrid>
       </Card>
 
-      <Card withBorder padding="lg">
+      <Card withBorder padding="lg" radius="lg">
         <Title order={4} mb="sm">Radio sound</Title>
         <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg">
           <Stack gap="sm">
@@ -184,7 +186,7 @@ export function SettingsPane() {
         </SimpleGrid>
       </Card>
 
-      <Card withBorder padding="lg">
+      <Card withBorder padding="lg" radius="lg">
         <Group justify="space-between" mb="xs">
           <Title order={4}>Announcement scripts</Title>
           <Button size="xs" variant="subtle" onClick={() => set("templates", { ...state.defaults.templates })}>

@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import {
-  Box, Button, Card, Checkbox, Divider, Group, NumberInput, Paper, Select, SimpleGrid, Stack, Switch, Text, TextInput, Title,
+  Box, Button, Card, Checkbox, Divider, Group, NumberInput, Select, SimpleGrid, Stack, Switch, Text, TextInput, Title,
 } from "@mantine/core";
 import { api, DAY_LABEL, DAYS, type DayConfig, type DayName } from "../api";
-import { dateTimeOf } from "../format";
+import { dayMonthOf, timeOf } from "../format";
 import { useAdmin } from "./ctx";
+import { IconClockPlay, IconDeviceFloppy } from "@tabler/icons-react";
 import { PaneHeader, Pills, toNumber } from "./ui";
 
 const OFFSETS = ["Current period", "Previous period", "Two periods back", "Three periods back"];
@@ -51,23 +52,27 @@ function DayCard({ day }: { day: DayName }) {
   };
 
   return (
-    <Card withBorder padding="lg">
+    <Card withBorder padding="lg" radius="lg" style={{ opacity: form.enabled ? 1 : 0.75 }}>
       <Stack gap="md" h="100%">
         <Group justify="space-between" wrap="nowrap">
-          <Title order={3}>{DAY_LABEL[day]}</Title>
+          <Title order={3} fz={20}>{DAY_LABEL[day]}</Title>
           <Switch checked={form.enabled} onChange={(e) => set("enabled", e.currentTarget.checked)}
-            label={form.enabled ? "On air" : "Off"} labelPosition="left" />
+            label={form.enabled ? "Enabled" : "Off"} labelPosition="left" />
         </Group>
 
-        <Paper bg="dark.6" px="sm" py="xs" radius="sm">
-          <Text size="xs" c="dimmed">{form.enabled && next ? `Next show: ${dateTimeOf(next)}` : "No show scheduled"}</Text>
+        <Box>
+          <Group gap={6} wrap="nowrap" c="dimmed" mb={8}>
+            <IconClockPlay size={15} />
+            <Text size="sm" ff="monospace">{form.enabled && next ? `${dayMonthOf(next)} · ${timeOf(next)}` : "No show scheduled"}</Text>
+          </Group>
           {res ? (
-            <Box mt={6}><Pills items={[[day, res.name || "Playlist"], [day, res.period_label]]} /></Box>
+            <Pills items={[[day, res.name || "Playlist"], ["time", res.period_label]]} />
           ) : (
             <Text size="sm" c="dimmed">No playlist yet. Add one on the Playlists page.</Text>
           )}
-          {res?.note && <Text size="xs" c="yellow" mt={4}>{res.note}</Text>}
-        </Paper>
+          {res?.note && <Text size="xs" c="yellow" mt={6}>{res.note}</Text>}
+        </Box>
+        <Divider />
 
         <SimpleGrid cols={2} spacing="sm" verticalSpacing="sm">
           <TextInput label="Start" type="time" value={form.start_time}
@@ -112,7 +117,7 @@ function DayCard({ day }: { day: DayName }) {
               onClick={() => run(() => api("/api/admin/shows/prepare", { body: { day } }), `Preparing the next ${DAY_LABEL[day]} show`)}>
               Prepare next show
             </Button>
-            <Button onClick={save} disabled={!dirty} loading={busy}>Save</Button>
+            <Button onClick={save} disabled={!dirty} loading={busy} leftSection={<IconDeviceFloppy size={16} />}>Save</Button>
           </Group>
         </Stack>
       </Stack>

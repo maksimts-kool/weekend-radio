@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
-  AppShell, Burger, Button, Center, Code, Group, Image, Loader, NavLink, Paper, PasswordInput, Stack, Text, Title,
+  AppShell, Burger, Button, Center, Code, Group, Loader, NavLink, Paper, PasswordInput, Stack, Text, Title,
 } from "@mantine/core";
+import {
+  IconBroadcast, IconCalendarEvent, IconExternalLink, IconListDetails, IconLogout, IconPlaylist, IconSettings,
+  IconTerminal2, type Icon,
+} from "@tabler/icons-react";
 import { useDisclosure, useMediaQuery } from "@mantine/hooks";
 import { ModalsProvider } from "@mantine/modals";
 import { Notifications, notifications } from "@mantine/notifications";
@@ -13,22 +17,23 @@ import { LogPane } from "./LogPane";
 import { PlaylistsPane } from "./PlaylistsPane";
 import { SchedulePane } from "./SchedulePane";
 import { SettingsPane } from "./SettingsPane";
-import { StatusCard } from "./StatusCard";
+import { SideStatus } from "./SideStatus";
+import "./admin.css";
 import { ShowsPane } from "./ShowsPane";
 
-const PANES = [
-  { id: "live", label: "Live", el: LivePane },
-  { id: "playlists", label: "Playlists", el: PlaylistsPane },
-  { id: "schedule", label: "Schedule", el: SchedulePane },
-  { id: "shows", label: "Shows", el: ShowsPane },
-  { id: "settings", label: "Settings", el: SettingsPane },
-  { id: "log", label: "Log", el: LogPane },
-] as const;
-type PaneId = (typeof PANES)[number]["id"];
+const PANES: readonly { id: string; label: string; icon: Icon; el: () => React.JSX.Element }[] = [
+  { id: "live", label: "Live", icon: IconBroadcast, el: LivePane },
+  { id: "playlists", label: "Playlists", icon: IconPlaylist, el: PlaylistsPane },
+  { id: "schedule", label: "Schedule", icon: IconCalendarEvent, el: SchedulePane },
+  { id: "shows", label: "Shows", icon: IconListDetails, el: ShowsPane },
+  { id: "settings", label: "Settings", icon: IconSettings, el: SettingsPane },
+  { id: "log", label: "Log", icon: IconTerminal2, el: LogPane },
+];
+type PaneId = string;
 
 const paneFromHash = (): PaneId => {
   const h = location.hash.slice(1);
-  return (PANES.find((p) => p.id === h)?.id ?? "live") as PaneId;
+  return PANES.find((p) => p.id === h)?.id ?? "live";
 };
 
 export function AdminApp() {
@@ -102,22 +107,23 @@ function Admin() {
   const ctx = useMemo<AdminCtx | null>(() => (state ? { state, refresh, toast, run } : null), [state, refresh, toast, run]);
 
   if (needLogin) return <Login onDone={refresh} />;
-  if (!ctx || !state) return <Center h="60vh"><Loader /></Center>;
+  if (!ctx || !state) return <Center h="60vh"><Loader type="bars" /></Center>;
 
   const Pane = PANES.find((p) => p.id === pane)!.el;
   const brand = (
-    <Group gap="sm" wrap="nowrap">
-      <Image src="/logo.png" alt="" h={36} w={30} fit="contain" />
-      <div>
-        <Text fw={700} size="sm" lh={1.2}>{state.settings.station_name}</Text>
-        <Text size="xs" c="dimmed">Control panel</Text>
+    <div className="admin-brand">
+      <img src="/logo.png" alt="" />
+      <div style={{ minWidth: 0 }}>
+        <b>{state.settings.station_name}</b>
+        <small>Control panel</small>
       </div>
-    </Group>
+    </div>
   );
 
   return (
     <Ctx.Provider value={ctx}>
       <AppShell
+        className="admin"
         header={{ height: 56, collapsed: !!desktop }}
         navbar={{ width: 230, breakpoint: "sm", collapsed: { mobile: !navOpen } }}
         padding="lg"
@@ -126,7 +132,13 @@ function Admin() {
         <AppShell.Header>
           <Group h="100%" px="md" justify="space-between" wrap="nowrap">
             {brand}
-            <Burger opened={navOpen} onClick={nav.toggle} size="sm" aria-label="Menu" />
+            <Group gap="md" wrap="nowrap">
+              <Group gap={8} wrap="nowrap">
+                <span className="live-dot" data-live={state.now.on_air || undefined} />
+                <span className="live-label" data-live={state.now.on_air || undefined}>{state.now.on_air ? "On air" : "Off air"}</span>
+              </Group>
+              <Burger opened={navOpen} onClick={nav.toggle} size="sm" aria-label="Menu" />
+            </Group>
           </Group>
         </AppShell.Header>
 
@@ -134,20 +146,18 @@ function Admin() {
           <AppShell.Section visibleFrom="sm" mb="lg">{brand}</AppShell.Section>
           <AppShell.Section grow>
             {PANES.map((p) => (
-              <NavLink
-                key={p.id}
-                href={`#${p.id}`}
-                label={p.label}
-                active={pane === p.id}
-              />
+              <NavLink key={p.id} href={`#${p.id}`} label={p.label} active={pane === p.id}
+                leftSection={<p.icon size={18} stroke={1.8} />} />
             ))}
           </AppShell.Section>
           <AppShell.Section>
             <Stack gap="xs">
-              <Button component="a" href="/" target="_blank" rel="noreferrer" variant="default" size="xs">
-                Open radio page ↗
+              <SideStatus compact={pane === "live"} />
+              <Button component="a" href="/" target="_blank" rel="noreferrer" variant="default" size="xs"
+                leftSection={<IconExternalLink size={14} />}>
+                Open radio page
               </Button>
-              <Button variant="subtle" color="gray" size="xs"
+              <Button variant="subtle" color="gray" size="xs" leftSection={<IconLogout size={14} />}
                 onClick={() => api("/api/admin/logout", { body: {} }).then(() => setNeedLogin(true))}>
                 Log out
               </Button>
@@ -155,10 +165,9 @@ function Admin() {
           </AppShell.Section>
         </AppShell.Navbar>
 
-        <AppShell.Main maw={1200} pb={140}>
-          <Pane />
+        <AppShell.Main maw={1200} pb={60}>
+          <div className="admin-pane" key={pane}><Pane /></div>
         </AppShell.Main>
-        {pane !== "live" && <StatusCard />}
       </AppShell>
     </Ctx.Provider>
   );
@@ -183,10 +192,10 @@ function Login({ onDone }: { onDone: () => Promise<void> }) {
   };
   return (
     <Center mih="100vh" p="md">
-      <Paper withBorder p="xl" w={380} maw="100%">
+      <Paper withBorder p="xl" w={380} maw="100%" radius="lg" bg="dark.6">
         <form onSubmit={submit}>
           <Stack>
-            <Image src="/logo.png" alt="" h={48} w={40} fit="contain" />
+            <img src="/logo.png" alt="" style={{ height: 64, width: "auto", alignSelf: "flex-start" }} />
             <Title order={2}>Control panel</Title>
             <Text size="sm" c="dimmed">Enter the admin password from your <Code>.env</Code> file.</Text>
             <PasswordInput placeholder="Password" autoComplete="current-password" autoFocus required

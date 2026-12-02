@@ -1,0 +1,103 @@
+/*
+ * Admin panel. Same language as the public page: flat near-black teal, hairlines instead of
+ * boxes inside boxes, Unbounded for headings, monospace for times, brand colour only for
+ * primary actions and live state.
+ */
+.admin {
+  --line: var(--mantine-color-dark-4);
+  --muted: var(--mantine-color-dark-2);
+  --live: #ff5470;
+}
+
+/* ------------------------------------------------------------ shell */
+
+.admin .mantine-AppShell-navbar,
+.admin .mantine-AppShell-header {
+  background: var(--mantine-color-dark-8);
+  border-color: var(--line);
+}
+.admin-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.admin-brand img { height: 36px; width: auto; flex: none; }
+.admin-brand b {
+  display: block;
+  font-family: var(--mantine-font-family-headings);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.admin-brand small { display: block; font-size: 12px; color: var(--muted); }
+
+.admin .mantine-NavLink-root { border-radius: 8px; margin-bottom: 2px; font-weight: 500; color: var(--mantine-color-dark-1); }
+.admin .mantine-NavLink-root:hover { background: var(--mantine-color-dark-6); }
+.admin .mantine-NavLink-root[data-active] { background: var(--mantine-color-dark-6); color: var(--mantine-color-dark-0); }
+.admin .mantine-NavLink-root[data-active] .mantine-NavLink-section { color: var(--mantine-color-sba-6); }
+
+.admin .mantine-Card-root { background: var(--mantine-color-dark-6); border-color: var(--line); }
+
+.admin-pane { animation: admin-in 220ms ease both; }
+@keyframes admin-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ------------------------------------------------------------ live state */
+
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--mantine-color-dark-3);
+}
+.live-dot[data-live] { background: var(--live); animation: live-ping 1.8s ease-out infinite; }
+@keyframes live-ping {
+  0% { box-shadow: 0 0 0 0 rgba(255, 84, 112, 0.65); }
+  70%, 100% { box-shadow: 0 0 0 7px rgba(255, 84, 112, 0); }
+}
+.live-label {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.live-label[data-live] { color: var(--live); }
+
+/* Sidebar status: the one place the station state is always visible. */
+.side-status {
+  display: block;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 150ms;
+}
+.side-status:hover { border-color: var(--mantine-color-dark-3); }
+.side-status b { display: block; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-status span.sub { display: block; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ------------------------------------------------------------ rows inside cards */
+
+.rows > * + * { border-top: 1px solid var(--line); }
+.row { padding: 12px 0; }
+.rows > .row:first-child { padding-top: 0; }
+.rows > .row:last-child { padding-bottom: 0; }
+
+/* thin progress line (track / preparing) */
+.thin-bar { height: 4px; border-radius: 2px; background: var(--mantine-color-dark-4); overflow: hidden; }
+.thin-bar > i { display: block; height: 100%; background: var(--c, var(--mantine-color-sba-6)); transition: width 500ms linear; }
+
+.cover-tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--mantine-color-dark-5);
+  color: var(--mantine-color-grape-4);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin *, .admin *::before { animation: none !important; transition: none !important; }
+}

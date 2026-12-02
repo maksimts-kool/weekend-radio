@@ -5,8 +5,8 @@ import { DAY_COLOR } from "../theme";
 
 export function PaneHeader({ title, children }: { title: string; children?: ReactNode }) {
   return (
-    <Group justify="space-between">
-      <Title order={2}>{title}</Title>
+    <Group justify="space-between" mb={4}>
+      <Title order={2} fz={26}>{title}</Title>
       {children}
     </Group>
   );
@@ -15,16 +15,23 @@ export function PaneHeader({ title, children }: { title: string; children?: Reac
 /** NumberInput reports "" while the field is empty; keep the old value then. */
 export const toNumber = (v: number | string, fallback: number) => (typeof v === "number" ? v : Number(v) || fallback);
 
-/** What a pill is about: a day's show (in that day's colour) or a plain duration. */
+/** What a pill is about: a day's show or a plain fact such as a duration. */
 export type PillKind = "time" | DayName;
-const PILL_COLOR: Record<PillKind, string> = { time: "gray", ...DAY_COLOR };
 
-/** Short facts shown as pills instead of "a · b · c" text: [kind, label] pairs; empty labels are skipped. */
+/**
+ * Short facts as quiet pills: [kind, label] pairs; empty labels are skipped.
+ * Only the first fact about a day carries that day's colour (as a dot), so a row never turns into a rainbow.
+ */
 export function Pills({ items }: { items: [PillKind, ReactNode | null | undefined][] }) {
+  const shown = items.filter(([, x]) => x != null && x !== "");
+  const firstDay = shown.findIndex(([k]) => k !== "time");
   return (
     <Group gap={6}>
-      {items.filter(([, x]) => x != null && x !== "").map(([kind, x], i) => (
-        <Badge key={i} variant="light" color={PILL_COLOR[kind]} tt="none" fw={500} radius="sm">{x}</Badge>
+      {shown.map(([kind, x], i) => (
+        <Badge key={i} tt="none" fw={500} radius="sm" size="md"
+          variant={i === firstDay ? "dot" : "light"} color={i === firstDay ? DAY_COLOR[kind as DayName] : "gray"}>
+          {x}
+        </Badge>
       ))}
     </Group>
   );
