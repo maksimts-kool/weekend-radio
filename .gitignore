@@ -10,3 +10,6 @@ config/*
 !config/playlists.example.json
 .DS_Store
 branding/samples/live-*
+
+# YouTube login cookies: never commit
+cookies.txt

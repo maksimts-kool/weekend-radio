@@ -23,6 +23,7 @@ DATABASE_URL = env("DATABASE_URL", "postgresql://radio:radio@localhost:5432/radi
 AUDIO_DIR = DATA_DIR / "cache" / "audio"
 RAW_DIR = DATA_DIR / "cache" / "raw"
 TTS_DIR = DATA_DIR / "tts"
+COVERS_DIR = DATA_DIR / "cache" / "covers"  # square pictures for Telegram
 VOICES_DIR = DATA_DIR / "voices"
 ASSETS_DIR = DATA_DIR / "assets"
 TMP_DIR = DATA_DIR / "tmp"
@@ -51,7 +52,7 @@ INTERNAL_TOKEN = env("INTERNAL_TOKEN")  # Liquidsoap -> API callbacks
 
 
 def ensure_dirs() -> None:
-    for d in (DATA_DIR, AUDIO_DIR, RAW_DIR, TTS_DIR, VOICES_DIR, ASSETS_DIR, TMP_DIR):
+    for d in (DATA_DIR, AUDIO_DIR, RAW_DIR, TTS_DIR, COVERS_DIR, VOICES_DIR, ASSETS_DIR, TMP_DIR):
         d.mkdir(parents=True, exist_ok=True)
 
 

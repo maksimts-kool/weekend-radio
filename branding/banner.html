@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<!-- Rendered to PNG with headless Chrome: see README "Branding". ?w=1500&h=500 or ?w=1200&h=630 -->
+<!-- Rendered to PNG with headless Chrome: see README "Branding". ?w=1500&h=500, ?w=1200&h=630 or ?w=1080&h=1080 (square: stacked layout) -->
 <style>
   html, body { margin: 0; background: #04131a; }
   .b {
@@ -41,6 +41,13 @@
     font-weight: 800; letter-spacing: 0.14em; font-size: calc(var(--u) * 0.04);
     background: rgba(255, 84, 112, 0.16); border: 2px solid rgba(255, 84, 112, 0.55);
   }
+  /* Square and tall: logo above the text, everything centred. */
+  .b.tall { flex-direction: column; justify-content: center; text-align: center; gap: calc(var(--u) * 0.06); }
+  .b.tall .logo { height: calc(var(--u) * 0.62); }
+  .b.tall .days { justify-content: center; }
+  .b.tall .eq { left: calc(var(--u) * 0.1); right: auto; top: calc(var(--u) * 0.1); }
+  .b.tall .onair { right: 50%; transform: translateX(50%); bottom: calc(var(--u) * 0.08); }
+  .b.tall svg.waves { height: 45%; }
   .onair::before { content: ""; width: 14px; height: 14px; border-radius: 50%; background: #ff5470; box-shadow: 0 0 18px #ff5470; }
 </style>
 </head>
@@ -68,7 +75,10 @@
   b.style.setProperty("--w", (q.get("w") || 1500) + "px");
   const w = +(q.get("w") || 1500), h = +(q.get("h") || 500);
   b.style.setProperty("--h", h + "px");
-  b.style.setProperty("--u", Math.min(h, w / 3) + "px");  // size unit that fits both wide and tall formats
+  const tall = h >= w * 0.8;
+  b.classList.toggle("tall", tall);
+  // size unit: wide formats fit the height, tall ones the width
+  b.style.setProperty("--u", (tall ? w * 0.56 : Math.min(h, w / 3)) + "px");
   const eq = document.getElementById("eq");
   [0.35, 0.6, 0.9, 0.55, 1, 0.7, 0.45, 0.8, 0.5, 0.3, 0.65, 0.4].forEach((v) => {
     const i = document.createElement("i"); i.style.height = v * 100 + "%"; eq.appendChild(i);

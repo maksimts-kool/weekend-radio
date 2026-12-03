@@ -7,7 +7,7 @@
     ended      after the show: thanks, how many songs played, when the next show is
     cancelled  an announced show that never went on air
 
-Every state is a photo with a caption and buttons: one opens the radio site, and while a song
+Every state is a square photo with a caption and buttons: one opens the radio site, and while a song
 plays another opens it on YouTube Music. While the show is on air its message is pinned
 (silently), so latecomers find it at the top of the chat.
 
@@ -27,9 +27,12 @@ The bot token, the chat and the timing are set on the control panel and stored i
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
+import os
+import re
 import time
 from datetime import date, datetime
 from pathlib import Path
@@ -37,7 +40,7 @@ from typing import Any
 
 import httpx
 
-from . import announce, db
+from . import announce, config, db, media
 from .net import client
 
 log = logging.getLogger("radio.telegram")
@@ -296,7 +299,52 @@ async def call(token: str, method: str, data: dict | None = None, files: dict | 
     raise TelegramError("Telegram keeps failing or asking to slow down")
 
 
-_cover_ids: dict[str, str] = {}  # bot token -> file_id of the uploaded station cover
+_file_ids: dict[tuple[str, str], str] = {}  # (bot token, picture) -> file_id of an uploaded picture
+_YT_THUMB = re.compile(r"^https?://i\d?\.ytimg\.com/vi(?:_webp)?/([A-Za-z0-9_-]+)/")
+# Centre square. YouTube thumbnails hold a 16:9 picture across the full width (4:3 ones add black
+# bars above and below), so the square side is at most 9/16 of the width; other pictures just
+# lose their longer sides.
+_SQUARE = "crop=w='if(gt(iw,ih),min(ih,iw*9/16),min(iw,ih))':h='ow',scale='min(iw,1080)':-2"
+
+
+def _sources(url: str) -> list[str]:
+    """Where to get a picture: for YouTube thumbnails, the largest size first."""
+    m = _YT_THUMB.match(url)
+    if not m:
+        return [url]
+    base = f"https://i.ytimg.com/vi/{m.group(1)}/"
+    return [base + name for name in ("maxresdefault.jpg", "sddefault.jpg", "hqdefault.jpg")]
+
+
+async def square_photo(url: str) -> bytes | None:
+    """The picture at ``url`` cropped to a square JPEG (cached on disk), or None."""
+    path = config.COVERS_DIR / (hashlib.sha1(url.encode()).hexdigest()[:20] + ".jpg")
+    if path.exists():
+        os.utime(path)  # recently used: keep it through cache cleanup
+        return path.read_bytes()
+    for src in _sources(url):
+        try:
+            r = await client().get(src, timeout=15)
+        except httpx.HTTPError:
+            continue
+        if r.status_code != 200 or len(r.content) < 1000 or not r.headers.get("content-type", "").startswith("image/"):
+            continue
+        raw = path.with_suffix(".src")
+        tmp = path.with_suffix(".part.jpg")
+        raw.write_bytes(r.content)
+        try:
+            code, out = await media.run("ffmpeg", "-v", "error", "-y", "-i", str(raw), "-vf", _SQUARE,
+                                        "-frames:v", "1", "-q:v", "3", str(tmp), timeout=30)
+        except media.MediaError as exc:
+            code, out = 1, str(exc)
+        finally:
+            raw.unlink(missing_ok=True)
+        if code == 0 and tmp.exists() and tmp.stat().st_size > 1000:
+            os.replace(tmp, path)
+            return path.read_bytes()
+        tmp.unlink(missing_ok=True)
+        log.info("Could not make a square picture from %s: %s", src, out.strip()[-200:])
+    return None
 
 
 def markup(cfg: dict, view: dict | None = None) -> dict | None:
@@ -314,28 +362,38 @@ def markup(cfg: dict, view: dict | None = None) -> dict | None:
 
 
 async def _photo_call(cfg: dict, method: str, view: dict, extra: dict) -> dict:
-    """sendPhoto / editMessageMedia with the view's picture.
+    """sendPhoto / editMessageMedia with the view's picture, cropped to a square.
 
-    Falls back to the station cover when the view has none or Telegram can't fetch it
-    (the cover is uploaded once per bot, then reused by file id).
+    Each picture is uploaded once per bot, then reused by file id. Falls back to the (square)
+    station cover when the view has no picture, it can't be fetched, or Telegram rejects it.
     """
     token = cfg["token"]
-    sources = [s for s in (view.get("photo"), _cover_ids.get(token)) if s] + ["upload"]
+    url = view.get("photo") or ""
+    sources: list[tuple[str, str, Any]] = []  # (picture key, "id" | "file", file id | JPEG bytes)
+    if url:
+        if (token, url) in _file_ids:
+            sources.append((url, "id", _file_ids[(token, url)]))
+        elif (jpeg := await square_photo(url)) is not None:
+            sources.append((url, "file", jpeg))
+    if (token, "cover") in _file_ids:
+        sources.append(("cover", "id", _file_ids[(token, "cover")]))
+    sources.append(("cover", "file", COVER.read_bytes()))
+
     last: TelegramError | None = None
-    for src in sources:
+    for i, (key, kind, value) in enumerate(sources):
         data: dict[str, Any] = dict(extra)
         files = None
-        media = "attach://cover" if src == "upload" else src
         if method == "sendPhoto":
             data.update(caption=view["caption"], parse_mode="HTML")
-            if src == "upload":
-                files = {"photo": ("cover.jpg", COVER.read_bytes(), "image/jpeg")}
+            if kind == "file":
+                files = {"photo": ("cover.jpg", value, "image/jpeg")}
             else:
-                data["photo"] = src
+                data["photo"] = value
         else:
-            data["media"] = {"type": "photo", "media": media, "caption": view["caption"], "parse_mode": "HTML"}
-            if src == "upload":
-                files = {"cover": ("cover.jpg", COVER.read_bytes(), "image/jpeg")}
+            media_ref = "attach://pic" if kind == "file" else value
+            data["media"] = {"type": "photo", "media": media_ref, "caption": view["caption"], "parse_mode": "HTML"}
+            if kind == "file":
+                files = {"pic": ("cover.jpg", value, "image/jpeg")}
         buttons = markup(cfg, view)  # leaving it out of an edit removes old buttons
         if buttons:
             data["reply_markup"] = buttons
@@ -345,15 +403,18 @@ async def _photo_call(cfg: dict, method: str, view: dict, extra: dict) -> dict:
             result = await call(token, method, data, files)
         except TelegramError as exc:
             msg = str(exc).lower()
-            if src != "upload" and exc.code == 400 and any(m in msg for m in _BAD_PHOTO) and "not modified" not in msg:
-                if src == _cover_ids.get(token):
-                    _cover_ids.pop(token, None)
-                log.info("Telegram could not use the picture (%s); using the station cover", exc)
+            is_last = i == len(sources) - 1
+            if not is_last and exc.code == 400 and any(m in msg for m in _BAD_PHOTO) and "not modified" not in msg:
+                if kind == "id":
+                    _file_ids.pop((token, key), None)
+                log.info("Telegram could not use the picture (%s); trying the next one", exc)
                 last = exc
                 continue
             raise
-        if src == "upload" and isinstance(result, dict) and result.get("photo"):
-            _cover_ids[token] = result["photo"][-1]["file_id"]
+        if kind == "file" and isinstance(result, dict) and result.get("photo"):
+            if len(_file_ids) > 2000:
+                _file_ids.clear()
+            _file_ids[(token, key)] = result["photo"][-1]["file_id"]
         return result if isinstance(result, dict) else {}
     raise last or TelegramError("Could not send the picture")
 

@@ -100,7 +100,8 @@ there, press **Find chats**, fill in the site link and press **Send test message
 
 `branding/` holds the SBA logo (original + transparent cut-out), an app icon, and banners
 for social media and link previews (`banner-1500x500.png`, `banner-1200x630.png`, also
-served as `/og.png`). The banners are rendered from `branding/banner.html`:
+served as `/og.png`), and a square `banner-1080x1080.png`, which is also the Telegram cover
+(`backend/app/assets/telegram-cover.jpg`) for messages without song art. The banners are rendered from `branding/banner.html`:
 
 ```bash
 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --hide-scrollbars \

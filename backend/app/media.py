@@ -169,6 +169,12 @@ def cleanup_cache(max_age_days: int, keep: set[str]) -> int:
                     removed += 1
             except FileNotFoundError:
                 pass
+    for f in config.COVERS_DIR.glob("*.jpg"):
+        try:
+            if f.stat().st_mtime < cutoff:
+                f.unlink()
+        except FileNotFoundError:
+            pass
     for f in config.RAW_DIR.glob("*"):
         if f.stat().st_mtime < time.time() - 86400:
             f.unlink(missing_ok=True)

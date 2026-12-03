@@ -76,3 +76,12 @@ def test_song_near_its_end_adds_whats_next():
     assert "Song 1" in v["caption"]  # still the current song
     plain = telegram.view_song("SBA", date(2026, 12, 4), PLAYLIST, song(1), None, up_next=[])
     assert plain["state"] == "song" and "Далее" not in plain["caption"]
+
+
+def test_youtube_thumbnails_try_the_largest_size_first():
+    assert telegram._sources("https://i.ytimg.com/vi_webp/ab-c_1/hqdefault.webp") == [
+        "https://i.ytimg.com/vi/ab-c_1/maxresdefault.jpg",
+        "https://i.ytimg.com/vi/ab-c_1/sddefault.jpg",
+        "https://i.ytimg.com/vi/ab-c_1/hqdefault.jpg",
+    ]
+    assert telegram._sources("https://lh3.googleusercontent.com/pic=w544") == ["https://lh3.googleusercontent.com/pic=w544"]
