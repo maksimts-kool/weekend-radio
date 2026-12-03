@@ -1,0 +1,29 @@
+# Azure server (azure-docker): Caddy terminates HTTPS, Authentik guards the control panel.
+# Layered on top of docker-compose.yml:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.azure.yml up -d --build
+#
+# or put this in the server's .env so a plain `docker compose up -d` (and Komodo) picks it up:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.azure.yml
+#
+# Caddy site block (with the Authentik forward-auth for /admin): deploy/Caddyfile.azure
+
+# The server's stack was first deployed as "weekend-radio": keeping that name keeps the
+# existing volumes (weekend-radio_pgdata, weekend-radio_radio-data) instead of starting empty.
+name: weekend-radio
+
+services:
+  web:
+    # Caddy reaches it over the shared `proxy` network. The host port is for debugging only
+    # and stays on localhost, so nobody can get around Caddy + Authentik (HTTP_PORT is ignored).
+    ports: !override
+      - "127.0.0.1:8090:80"
+    networks:
+      default:
+      proxy:
+        aliases: [weekend-radio-web]   # the name the Caddyfile proxies to
+
+networks:
+  proxy:
+    external: true   # created by /opt/docker/infrastructure/caddy

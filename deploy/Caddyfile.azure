@@ -1,0 +1,29 @@
+# Site block for /opt/docker/infrastructure/caddy/Caddyfile on azure-docker
+# (replaces the existing `radio.{$DOMAIN}` block).
+#
+# Listeners stay public: the page, /stream, /ws and /api/now need no login.
+# The control panel (/admin) and its API (/api/admin/*) sit behind Authentik.
+#
+# One-time Authentik setup (creates the proxy provider + application, attaches the outpost):
+#   sudo /opt/docker/scripts/authentik-forward-auth.sh weekend-radio "Weekend Radio" https://radio.<DOMAIN>
+# Then reload Caddy:
+#   docker exec caddy caddy reload --config /etc/caddy/Caddyfile
+
+radio.{$DOMAIN} {
+	import logging
+	route {
+		reverse_proxy /outpost.goauthentik.io/* authentik-server:9000
+
+		@admin path /admin /admin/* /api/admin/*
+		forward_auth @admin authentik-server:9000 {
+			uri /outpost.goauthentik.io/auth/caddy
+			copy_headers X-Authentik-Username X-Authentik-Groups X-Authentik-Email X-Authentik-Name X-Authentik-Uid
+			trusted_proxies private_ranges
+		}
+
+		# flush_interval -1: stream audio straight through, no buffering
+		reverse_proxy weekend-radio-web:80 {
+			flush_interval -1
+		}
+	}
+}
