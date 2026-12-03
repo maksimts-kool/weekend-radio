@@ -67,6 +67,8 @@ services:
       ICECAST_URL: http://icecast:8000
       ICECAST_MOUNT: radio.mp3
       YTDLP_AUTO_UPDATE: ${YTDLP_AUTO_UPDATE:-true}
+      YTDLP_POT_URL: ${YTDLP_POT_URL:-http://pot:4416}
+      YTDLP_PROXY: ${YTDLP_PROXY:-}
     volumes:
       - radio-data:/data
       - ./config:/config:ro
@@ -75,6 +77,15 @@ services:
         condition: service_healthy
       liquidsoap:
         condition: service_started
+      pot:
+        condition: service_started
+
+  # Proof-of-origin tokens for yt-dlp: keeps YouTube from blocking cloud servers as bots.
+  # Internal only; never publish its port.
+  pot:
+    image: brainicism/bgutil-ytdlp-pot-provider:latest
+    restart: unless-stopped
+    init: true
 
   web:
     build: ./frontend

@@ -170,8 +170,14 @@ control panel.
 
 - **Update yt-dlp**: it updates itself on every API start (`YTDLP_AUTO_UPDATE=true`).
   If downloads start failing, run `docker compose restart api`.
-- **"Sign in to confirm you're not a bot"**: YouTube sometimes blocks server IPs. Export
-  your YouTube cookies to `config/cookies.txt` (Netscape format) and restart the API.
+- **"Sign in to confirm you're not a bot"**: YouTube blocks most cloud IPs (Azure, AWS,
+  GCP…). Try these in order, then `docker compose up -d`:
+  1. Make sure the `pot` service (PO-token provider) is running: `docker compose ps pot`.
+  2. Add cookies. In a private browser window, log in to YouTube with a **throwaway**
+     account, export cookies for youtube.com to `config/cookies.txt` (Netscape format,
+     e.g. with the "Get cookies.txt LOCALLY" extension), then close that window without
+     logging out so the cookies stay valid. YouTube may ban accounts used this way.
+  3. Set `YTDLP_PROXY` in `.env` to a proxy, ideally residential.
 - **Icecast admin**: uncomment the `ports` of the `icecast` service, then open
   `http://localhost:8000/admin/`.
 - **HTTPS**: put a reverse proxy (Caddy, Traefik, Cloudflare Tunnel…) in front of port

@@ -28,6 +28,8 @@ ASSETS_DIR = DATA_DIR / "assets"
 TMP_DIR = DATA_DIR / "tmp"
 
 YTDLP_COOKIES = CONFIG_DIR / "cookies.txt"  # optional, for age-restricted/blocked videos
+YTDLP_PROXY = env("YTDLP_PROXY")  # optional, e.g. http://user:pass@host:port or socks5://host:port
+YTDLP_POT_URL = env("YTDLP_POT_URL")  # PO-token provider (bgutil), e.g. http://pot:4416
 PLAYLIST_SEED = CONFIG_DIR / "playlists.json"  # optional, imported into an empty library
 
 # --- time ------------------------------------------------------------------------------

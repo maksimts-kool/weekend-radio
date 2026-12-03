@@ -9,10 +9,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import shutil
 import time
 
-from . import config, db
+from . import config, db, ytdlp
 from .matching import is_clean_title, iso_duration, score_result, split_artist_title
 from .net import client
 
@@ -86,12 +85,7 @@ async def _api(path: str, **params) -> dict:
 def _ytdlp_flat(url: str) -> dict:
     from yt_dlp import YoutubeDL
 
-    opts = {"extract_flat": "in_playlist", "quiet": True, "no_warnings": True, "skip_download": True,
-            "cachedir": str(config.DATA_DIR / "ytdlp-cache")}
-    if config.YTDLP_COOKIES.exists():
-        tmp = config.TMP_DIR / "cookies-flat.txt"
-        shutil.copyfile(config.YTDLP_COOKIES, tmp)
-        opts["cookiefile"] = str(tmp)
+    opts = {**ytdlp.base_opts("cookies-flat.txt"), "extract_flat": "in_playlist", "skip_download": True}
     with YoutubeDL(opts) as ydl:
         return ydl.extract_info(url, download=False) or {}
 
@@ -165,7 +159,7 @@ async def _playlist_ytdlp(pid: str) -> dict:
     try:
         info = await asyncio.to_thread(_ytdlp_flat, f"https://www.youtube.com/playlist?list={pid}")
     except Exception as exc:
-        raise PlaylistError(f"Could not read playlist {pid}: {str(exc)[-200:]}") from exc
+        raise PlaylistError(f"Could not read playlist {pid}: {ytdlp.describe_error(exc)}") from exc
     tracks, skipped = [], 0
     for e in info.get("entries") or []:
         if not e or not e.get("id") or e.get("title") in ("[Private video]", "[Deleted video]"):

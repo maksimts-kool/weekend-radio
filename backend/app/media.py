@@ -6,11 +6,10 @@ import asyncio
 import logging
 import os
 import re
-import shutil
 import time
 from pathlib import Path
 
-from . import config
+from . import config, ytdlp
 
 log = logging.getLogger("radio.media")
 
@@ -72,21 +71,14 @@ def _ytdlp_download(video_id: str) -> Path:
     from yt_dlp import YoutubeDL  # imported lazily: picks up an auto-updated copy
 
     opts = {
+        **ytdlp.base_opts("cookies.txt"),
         "format": "bestaudio/best",
         "outtmpl": str(config.RAW_DIR / "%(id)s.%(ext)s"),
-        "quiet": True,
-        "no_warnings": True,
         "noprogress": True,
         "noplaylist": True,
         "retries": 3,
         "fragment_retries": 3,
-        "cachedir": str(config.DATA_DIR / "ytdlp-cache"),
     }
-    if config.YTDLP_COOKIES.exists():
-        # yt-dlp writes cookies back on exit, so give it a private copy.
-        tmp = config.TMP_DIR / "cookies.txt"
-        shutil.copyfile(config.YTDLP_COOKIES, tmp)
-        opts["cookiefile"] = str(tmp)
     with YoutubeDL(opts) as ydl:
         info = ydl.extract_info(f"https://music.youtube.com/watch?v={video_id}", download=True)
         path = Path(ydl.prepare_filename(info))
@@ -153,8 +145,7 @@ async def ensure_track(video_id: str) -> tuple[Path, float]:
         try:
             raw = await asyncio.to_thread(_ytdlp_download, video_id)
         except Exception as exc:
-            msg = str(exc).replace("\n", " ")
-            raise MediaError(f"download failed: {msg[-300:]}") from exc
+            raise MediaError(f"download failed: {ytdlp.describe_error(exc)}") from exc
         try:
             await _normalise(raw, dst)
         finally:

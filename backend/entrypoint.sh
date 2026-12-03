@@ -13,9 +13,9 @@ fi
 if [ "${YTDLP_AUTO_UPDATE:-true}" = "true" ]; then
   echo "[entrypoint] updating yt-dlp…"
   if [ "$(id -u)" = "0" ]; then
-    as_radio pip install --user --quiet -U "yt-dlp[default]" || echo "[entrypoint] yt-dlp update failed, using the bundled version"
+    as_radio pip install --user --quiet -U "yt-dlp[default]" bgutil-ytdlp-pot-provider || echo "[entrypoint] yt-dlp update failed, using the bundled version"
   else
-    pip install --user --quiet -U "yt-dlp[default]" || echo "[entrypoint] yt-dlp update failed, using the bundled version"
+    pip install --user --quiet -U "yt-dlp[default]" bgutil-ytdlp-pot-provider || echo "[entrypoint] yt-dlp update failed, using the bundled version"
   fi
 fi
 
