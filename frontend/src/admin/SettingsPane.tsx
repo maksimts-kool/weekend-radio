@@ -11,11 +11,12 @@ const TEMPLATE_LABELS: Record<string, string> = {
   intro: "Intro (start of the show)",
   playlist: "Back to the playlist",
   related: "Related songs section",
+  favorites: "Most favorited section",
   break: "Station break (playlist-only shows)",
   outro: "Outro (end of the show)",
 };
 const PLACEHOLDERS = ["station", "greeting", "weekday", "weekday_on", "daypart", "this_daypart", "duration", "playlist",
-  "period", "plus_related", "first_title", "first_artist", "seeds", "next_show", "next_show_line", "tagline"];
+  "period", "plus_related", "plus_favorites", "first_title", "first_artist", "seeds", "next_show", "next_show_line", "tagline"];
 const isRussianVoice = (v: string) => /^(ru|uk|be|bg|sr|mk|kk)_/.test(v);
 
 type NumKey = { [K in keyof Settings]: Settings[K] extends number ? K : never }[keyof Settings];

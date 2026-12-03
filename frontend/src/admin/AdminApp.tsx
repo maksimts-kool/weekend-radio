@@ -3,7 +3,7 @@ import {
   AppShell, Burger, Button, Center, Code, Group, Loader, NavLink, Paper, PasswordInput, Stack, Text, Title,
 } from "@mantine/core";
 import {
-  IconBrandTelegram, IconBroadcast, IconCalendarEvent, IconExternalLink, IconListDetails, IconLogout, IconPlaylist, IconSettings,
+  IconBrandTelegram, IconBroadcast, IconCalendarEvent, IconExternalLink, IconHeart, IconListDetails, IconLogout, IconPlaylist, IconSettings,
   IconTerminal2, type Icon,
 } from "@tabler/icons-react";
 import { useDisclosure, useMediaQuery } from "@mantine/hooks";
@@ -12,6 +12,7 @@ import { Notifications, notifications } from "@mantine/notifications";
 import "@mantine/notifications/styles.css";
 import { api, AuthError, type AdminState } from "../api";
 import { Ctx, type AdminCtx } from "./ctx";
+import { FavoritesPane } from "./FavoritesPane";
 import { LivePane } from "./LivePane";
 import { LogPane } from "./LogPane";
 import { PlaylistsPane } from "./PlaylistsPane";
@@ -27,6 +28,7 @@ const PANES: readonly { id: string; label: string; icon: Icon; el: () => React.J
   { id: "playlists", label: "Playlists", icon: IconPlaylist, el: PlaylistsPane },
   { id: "schedule", label: "Schedule", icon: IconCalendarEvent, el: SchedulePane },
   { id: "shows", label: "Shows", icon: IconListDetails, el: ShowsPane },
+  { id: "favorites", label: "Favorites", icon: IconHeart, el: FavoritesPane },
   { id: "settings", label: "Settings", icon: IconSettings, el: SettingsPane },
   { id: "telegram", label: "Telegram", icon: IconBrandTelegram, el: TelegramPane },
   { id: "log", label: "Log", icon: IconTerminal2, el: LogPane },

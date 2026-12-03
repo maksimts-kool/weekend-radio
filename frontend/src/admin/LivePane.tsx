@@ -10,7 +10,7 @@ import { api, DAY_LABEL, DAYS, type DayName } from "../api";
 import { clock, dateTimeOf, minutes, timeOf } from "../format";
 import { useTick } from "../radio/useNowPlaying";
 import { Cover } from "../Cover";
-import { KIND_COLOR, STATUS_COLOR } from "../theme";
+import { KIND_COLOR, SECTION_LABEL, STATUS_COLOR } from "../theme";
 import { confirmThen, useAdmin } from "./ctx";
 import { PaneHeader, Pills } from "./ui";
 
@@ -70,7 +70,7 @@ function NowOnAir() {
         <Box miw={0} style={{ flex: 1 }}>
           <Group gap="xs">
             <Badge variant="light" color={color}>
-              {isVoice ? "Announcement" : section?.kind === "related" ? "Related" : "Playlist"}
+              {isVoice ? "Announcement" : SECTION_LABEL[section?.kind ?? "playlist"]}{item.rank ? ` · #${item.rank}` : ""}
             </Badge>
             {!isVoice && section?.kind === "related" && <Text size="sm" c="dimmed">{section.subtitle}</Text>}
           </Group>

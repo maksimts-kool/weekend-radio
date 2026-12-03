@@ -9,18 +9,20 @@ export interface Item {
   artist: string;
   duration: number;
   thumbnail?: string;
-  source?: "playlist" | "related";
+  source?: "playlist" | "related" | "favorites";
   section: number;
   start: number;
   text?: string;
   video_id?: string;
   file?: string;
   via?: string;
+  /** Most favorited: place by likes among tonight's favorites (1 = most liked). */
+  rank?: number;
 }
 
 export interface Section {
   index: number;
-  kind: "playlist" | "related";
+  kind: "playlist" | "related" | "favorites";
   title: string;
   subtitle: string;
   seeds: string[];
@@ -86,6 +88,8 @@ export interface NowPayload {
   now?: Item & { index: number; started_at: number };
   up_next?: Item[];
   recent?: Item[];
+  /** Likes of the songs above, by video id. */
+  likes?: Record<string, number>;
 }
 
 // ------------------------------------------------------------------ admin
@@ -109,6 +113,12 @@ export interface Settings {
   related_min_seconds: number;
   related_max_seconds: number;
   cache_days: number;
+  favorites_min_likes: number;
+  /** Count likes from the last N days; 0 = all time. */
+  favorites_days: number;
+  favorites_rest_days: number;
+  favorites_max_per_artist: number;
+  favorites_order: "countdown" | "top";
   templates: Record<string, string>;
 }
 
@@ -123,6 +133,8 @@ export interface DayConfig {
   sections: number;
   shuffle: boolean;
   long_playlist: "rotate" | "all";
+  /** Minutes of most favorited songs at the end of the show; 0 = none. */
+  favorites_min: number;
 }
 
 export interface LibraryEntry {
@@ -181,6 +193,24 @@ export interface Timeline {
   items: Item[];
   warnings: string[];
   built_at: string;
+  /** Songs in the most favorited section. */
+  favorites?: number;
+}
+
+export interface FavoriteSong {
+  video_id: string;
+  title: string;
+  artist: string;
+  thumbnail: string;
+  duration: number;
+  hidden: boolean;
+  /** Likes in the counting window (Settings: favorites_days). */
+  likes: number;
+  total_likes: number;
+  last_liked: string;
+  last_aired: string | null;
+  status: "ready" | "few_likes" | "resting" | "excluded";
+  rest_until: string | null;
 }
 
 export interface Show extends ShowSummary {
@@ -198,6 +228,8 @@ export interface TelegramConfig {
   thread_id: string;
   pin_live: boolean;
   song_button: boolean;
+  /** A like button under each song (the same likes as the radio page). */
+  like_button: boolean;
   /** Seconds before a song ends to add the songs coming up; 0 = off. */
   queue_before_end: number;
   token_set: boolean;
@@ -212,7 +244,7 @@ export interface TelegramView {
   /** Telegram HTML (b, i, a, blockquote), escaped by the server. */
   caption: string;
   /** Inline keyboard rows as they will be sent. */
-  keyboard: { text: string; url: string }[][];
+  keyboard: { text: string; url?: string; callback_data?: string }[][];
 }
 
 export interface TelegramPreview {
@@ -232,6 +264,7 @@ export interface AdminState {
   };
   settings: Settings;
   defaults: { templates: Record<string, string>; jingles: string };
+  favorites: FavoriteSong[];
   days: Record<DayName, DayConfig>;
   resolved: Record<DayName, Resolved | null>;
   library: LibraryEntry[];

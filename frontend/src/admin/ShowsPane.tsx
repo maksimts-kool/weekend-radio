@@ -3,7 +3,7 @@ import { ActionIcon, Alert, Badge, Button, Card, Group, Loader, Modal, Stack, Ta
 import { IconMicrophone2, IconPlayerPlay, IconPlayerPlayFilled, IconPlayerStopFilled, IconTimeline, IconTrash } from "@tabler/icons-react";
 import { api, DAY_LABEL, type Show, type ShowSummary } from "../api";
 import { clock, dateTimeOf, minutes } from "../format";
-import { KIND_COLOR, STATUS_COLOR } from "../theme";
+import { KIND_COLOR, SECTION_LABEL, STATUS_COLOR } from "../theme";
 import { confirmThen, useAdmin } from "./ctx";
 import { PaneHeader } from "./ui";
 
@@ -11,6 +11,7 @@ const VIA_LABEL: Record<string, string> = {
   listenbrainz: "ListenBrainz",
   deezer: "Deezer",
   "youtube-mix": "YouTube Mix",
+  likes: "listener likes",
 };
 
 export function ShowsPane() {
@@ -176,7 +177,7 @@ function TimelineModal({ id, onClose }: { id: string; onClose: () => void }) {
         {tl?.sections.map((sec) => (
           <div key={sec.index}>
             <Group gap="sm" mt="sm" mb={4}>
-              <Badge variant="light" color={KIND_COLOR[sec.kind]}>{sec.kind === "related" ? "Related" : "Playlist"}</Badge>
+              <Badge variant="light" color={KIND_COLOR[sec.kind]}>{SECTION_LABEL[sec.kind]}</Badge>
               {sec.kind === "related" && <Text fw={600}>{sec.subtitle}</Text>}
               <Text size="sm" c="dimmed">{sec.tracks} songs · {minutes(sec.duration)}</Text>
             </Group>
@@ -193,6 +194,7 @@ function TimelineModal({ id, onClose }: { id: string; onClose: () => void }) {
                         </Group>
                       ) : (
                         <Text size="sm">
+                          {it.rank ? <Text span c="red.4" ff="monospace">#{it.rank} </Text> : null}
                           {it.title} <Text span c="dimmed">· {it.artist}</Text>
                           {it.via && <Text span size="xs" c="dimmed"> · via {VIA_LABEL[it.via] ?? it.via}</Text>}
                         </Text>

@@ -82,6 +82,9 @@ function DayCard({ day }: { day: DayName }) {
           <NumberInput label="Sections" min={1} max={8} value={form.sections}
             title="How many playlist ↔ related blocks the show alternates between"
             onChange={(v) => set("sections", toNumber(v, form.sections))} />
+          <NumberInput label="Most favorited, min" min={0} max={180} step={5} value={form.favorites_min}
+            title="Listeners' most liked songs at the end of the show; 0 = none"
+            onChange={(v) => set("favorites_min", toNumber(v, 0))} />
           <Select label="Long playlist" allowDeselect={false} value={form.long_playlist}
             title="When the playlist is longer than the show"
             onChange={(v) => v && set("long_playlist", v as DayConfig["long_playlist"])}

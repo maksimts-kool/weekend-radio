@@ -44,9 +44,9 @@ def test_song_links_to_youtube_music_and_gets_a_button():
     v = telegram.view_song("SBA", date(2026, 12, 4), PLAYLIST, song(1, video_id="abc_123", title='AC/DC "Live"'), None)
     assert '<a href="https://music.youtube.com/watch?v=abc_123"><b>AC/DC "Live"</b></a>' in v["caption"]
     cfg = {**telegram.DEFAULT_CONFIG, "site_url": "https://radio.example.com"}
-    rows = telegram.markup(cfg, v)["inline_keyboard"]
+    rows = telegram.markup(cfg, v, likes=False)["inline_keyboard"]
     assert rows[0][0]["url"] == "https://radio.example.com" and rows[1][0]["url"].endswith("abc_123")
-    assert len(telegram.markup({**cfg, "song_button": False}, v)["inline_keyboard"]) == 1
+    assert len(telegram.markup({**cfg, "song_button": False}, v, likes=False)["inline_keyboard"]) == 1
     assert telegram.markup({**telegram.DEFAULT_CONFIG}, {"state": "ended"}) is None
 
 
@@ -85,3 +85,56 @@ def test_youtube_thumbnails_try_the_largest_size_first():
         "https://i.ytimg.com/vi/ab-c_1/hqdefault.jpg",
     ]
     assert telegram._sources("https://lh3.googleusercontent.com/pic=w544") == ["https://lh3.googleusercontent.com/pic=w544"]
+
+
+def test_song_like_button_sits_beside_youtube():
+    v = telegram.view_song("SBA", date(2026, 12, 4), PLAYLIST, song(1, video_id="abc_123"), None)
+    v = {**v, "like": {**v["like"], "count": 4}}
+    cfg = {**telegram.DEFAULT_CONFIG, "site_url": "https://radio.example.com"}
+    like, yt = telegram.markup(cfg, v, likes=True)["inline_keyboard"][1]
+    assert like == {"text": "❤️ Нравится · 4", "callback_data": "like:abc_123"}
+    assert yt["text"] == "▶️ YouTube Music" and yt["url"].endswith("abc_123")
+    # Not receiving presses, or turned off: no like button, the YouTube one keeps its full label.
+    assert telegram.markup(cfg, v, likes=False)["inline_keyboard"][1][0]["text"] == "▶️ Трек на YouTube Music"
+    assert len(telegram.markup({**cfg, "like_button": False}, v, likes=True)["inline_keyboard"][1]) == 1
+    assert telegram.like_text(0) == "🤍 Нравится"
+
+
+def test_like_presses_are_received_and_answered(monkeypatch):
+    import asyncio
+
+    cfg = {**telegram.DEFAULT_CONFIG, "enabled": True, "token": "1:" + "a" * 30, "chat_id": "-100"}
+    calls, likes = [], []
+    batches = [[
+        {"update_id": 7, "callback_query": {"id": "cq1", "data": "like:abc_123", "from": {"id": 42}}},
+        {"update_id": 8, "message": {"chat": {"id": -100, "type": "supergroup", "title": "Fans"}}},
+    ]]
+
+    async def fake_call(token, method, data=None, files=None):
+        calls.append((method, data))
+        if method == "getUpdates":
+            if not batches:
+                raise asyncio.CancelledError
+            return batches.pop(0)
+        return True
+
+    async def fake_config():
+        return cfg
+
+    async def on_like(video_id, user):
+        likes.append((video_id, user["id"]))
+        return "❤️ ok"
+
+    monkeypatch.setattr(telegram, "call", fake_call)
+    monkeypatch.setattr(telegram, "get_config", fake_config)
+    try:
+        asyncio.run(telegram.poll_updates(on_like))
+    except asyncio.CancelledError:
+        pass
+    assert likes == [("abc_123", 42)]
+    assert ("answerCallbackQuery", {"callback_query_id": "cq1", "text": "❤️ ok"}) in calls
+    assert calls[-1][1]["offset"] == 9 and "callback_query" in calls[0][1]["allowed_updates"]
+    assert telegram.polling_ok()
+    # While polling, the chat list comes from what the poller saw.
+    assert asyncio.run(telegram.recent_chats(cfg["token"]))[0]["title"] == "Fans"
+    telegram._poll["ok"] = False

@@ -53,6 +53,7 @@ class Station:
         self._tg_timer: asyncio.Task | None = None  # adds the queue as the current song nears its end
         self.resuming: str | None = None  # a show that was live before a restart and is coming back
         self._rejoin_task: asyncio.Task | None = None
+        self._tg_poller: asyncio.Task | None = None  # receives presses of the Telegram like button
 
     def now(self) -> datetime:
         return datetime.now(config.TZ)
@@ -89,6 +90,7 @@ class Station:
             except LiquidsoapError as exc:
                 log.warning("%s (will retry when a show starts)", exc)
 
+        self._tg_poller = asyncio.create_task(telegram.poll_updates(self.tg_like), name="telegram-poll")
         s = self.scheduler
         s.add_job(self.sync, IntervalTrigger(seconds=30), id="sync", next_run_time=self.now())
         s.add_job(self.broadcast.watchdog, IntervalTrigger(seconds=3), id="watchdog")
@@ -100,6 +102,8 @@ class Station:
         self.scheduler.shutdown(wait=False)
         if self._rejoin_task:
             self._rejoin_task.cancel()
+        if self._tg_poller:
+            self._tg_poller.cancel()
         for t in self.prep_tasks.values():
             t.cancel()
 
@@ -353,7 +357,8 @@ class Station:
         if any(it["type"] == "track" for it in items[:index]):
             return None  # an announcement between songs: the last song's message stays
         up_next = [it for it in items[index + 1:] if it["type"] == "track"][:queue_size]
-        return telegram.view_intro(station, day, playlist, up_next, timeline.get("mode") == "mixed")
+        return telegram.view_intro(station, day, playlist, up_next, timeline.get("mode") == "mixed",
+                                   bool(timeline.get("favorites")))
 
     async def _tg_on_item(self, sid: str, item: dict) -> None:
         cfg = await telegram.get_config()
@@ -566,6 +571,37 @@ class Station:
         if self.broadcast.on_air and self.broadcast.show_id == sid:
             await self.broadcast.stop()
 
+    # ---------------------------------------------------------------- likes
+
+    def likeable(self, video_id: str) -> dict | None:
+        """The on-air show's song ``video_id`` if it is playing or already played; listeners like what they heard."""
+        b = self.broadcast
+        if not b.on_air or not b.timeline:
+            return None
+        return next((it for it in b.timeline["items"][:b.index + 1]
+                     if it["type"] == "track" and it.get("video_id") == video_id), None)
+
+    async def liked(self, video_id: str) -> None:
+        """A song's likes changed: new counts on the radio page and on the Telegram button."""
+        await self.publish()
+        if self.broadcast.on_air and self.broadcast.show_id:
+            self.telegram.refresh_likes(self.broadcast.show_id, video_id)
+
+    async def tg_like(self, video_id: str, user: dict) -> str:
+        """The like button under a Telegram song message: likes, or takes the like back on a second press."""
+        listener = f"tg:{int(user['id'])}"
+        if await db.fetchone("SELECT 1 FROM likes WHERE video_id = %s AND listener = %s", video_id, listener):
+            await db.unlike(video_id, listener)
+            text = "Отметка «нравится» убрана"
+        else:
+            item = self.likeable(video_id)
+            if not item:
+                return "Этот трек уже не в эфире"
+            await db.like(item, listener, "", self.broadcast.show_id or "", 0)
+            text = f"❤️ Вам нравится «{item['title'][:80]}». Самые любимые треки звучат в конце эфира"
+        await self.liked(video_id)
+        return text
+
     # ---------------------------------------------------------------- public info
 
     async def resolve_playlist(self, day: str, when: datetime | None = None) -> dict | None:
@@ -632,7 +668,8 @@ class Station:
             idx = b.index
 
             def public(it: dict) -> dict:
-                keys = ("type", "kind", "title", "artist", "duration", "thumbnail", "source", "section", "start", "text")
+                keys = ("type", "kind", "title", "artist", "duration", "thumbnail", "source", "section", "start", "text",
+                        "video_id", "rank")
                 return {k: it.get(k) for k in keys}
 
             payload["show"] = {
@@ -642,6 +679,8 @@ class Station:
             payload["now"] = {**public(items[idx]), "index": idx, "started_at": b.item_started}
             payload["up_next"] = [public(it) for it in items[idx + 1:] if it["type"] == "track"][:4]
             payload["recent"] = [public(it) for it in reversed(items[:max(idx, 0)]) if it["type"] == "track"][:5]
+            shown = [it["video_id"] for it in [payload["now"], *payload["up_next"], *payload["recent"]] if it.get("video_id")]
+            payload["likes"] = await db.like_counts(shown)
         return payload
 
     async def publish(self) -> None:

@@ -18,7 +18,7 @@ type Chat = { id: string; title: string; type: string; topics: { id: string; nam
 const fromState = (t: TelegramConfig): Form => ({
   enabled: t.enabled, chat_id: t.chat_id, site_url: t.site_url, announce_minutes: t.announce_minutes,
   button_text: t.button_text, queue_size: t.queue_size, thread_id: t.thread_id, pin_live: t.pin_live,
-  song_button: t.song_button, queue_before_end: t.queue_before_end, token: "",
+  song_button: t.song_button, like_button: t.like_button, queue_before_end: t.queue_before_end, token: "",
 });
 
 export function TelegramPane() {
@@ -161,6 +161,9 @@ export function TelegramPane() {
               onChange={(e) => set("pin_live", e.currentTarget.checked)} />
             <Checkbox label="YouTube Music button under each song" checked={form.song_button}
               onChange={(e) => set("song_button", e.currentTarget.checked)} />
+            <Checkbox label="Like button under each song" checked={form.like_button}
+              description="Counts with likes on the radio page, one per Telegram user; the most liked songs close each show."
+              onChange={(e) => set("like_button", e.currentTarget.checked)} />
             <SimpleGrid cols={2}>
               <NumberInput label="Announce (min before air)" min={5} max={720} value={form.announce_minutes}
                 onChange={(v) => set("announce_minutes", toNumber(v, 60))} />
@@ -225,7 +228,9 @@ function stateLabel(v: TelegramView, minutes: number): string {
   switch (v.state) {
     case "announce": return `${minutes} min before air`;
     case "intro": return "On air: the intro";
-    case "song": return v.caption.includes("Похожий трек") ? "A related song starts" : "A playlist song starts";
+    case "song":
+      if (v.caption.includes("Любимое слушателей")) return "A most favorited song starts";
+      return v.caption.includes("Похожий трек") ? "A related song starts" : "A playlist song starts";
     case "next": return "The song is ending: what's next";
     case "ended": return "After the show";
     case "cancelled": return "If an announced show doesn't air";
@@ -244,7 +249,9 @@ function TgMessage({ view, label }: { view: TelegramView; label: string }) {
       </div>
       {view.keyboard.map((row, r) => (
         <div className="tg-buttons" key={r}>
-          {row.map((b) => <a key={b.url} className="tg-button" href={b.url} target="_blank" rel="noreferrer">{b.text}</a>)}
+          {row.map((b) => b.url
+            ? <a key={b.text} className="tg-button" href={b.url} target="_blank" rel="noreferrer">{b.text}</a>
+            : <span key={b.text} className="tg-button">{b.text}</span>)}
         </div>
       ))}
     </div>

@@ -22,9 +22,9 @@ log = logging.getLogger("radio.db")
 DEFAULT_TEMPLATES = {
     "intro": (
         "{greeting}! Вы слушаете {station}. Сегодня {weekday}, и впереди {duration} музыки "
-        "из плейлиста «{playlist}»{plus_related}. Начинаем: {first_artist} — «{first_title}».\n"
+        "из плейлиста «{playlist}»{plus_related}{plus_favorites}. Начинаем: {first_artist} — «{first_title}».\n"
         "Привет! Это {station}, и вы как раз вовремя: впереди {duration} музыки из плейлиста "
-        "«{playlist}»{plus_related}. Первым звучит трек «{first_title}», исполнитель — {first_artist}."
+        "«{playlist}»{plus_related}{plus_favorites}. Первым звучит трек «{first_title}», исполнитель — {first_artist}."
     ),
     "playlist": (
         "Вы слушаете {station}. Возвращаемся к плейлисту «{playlist}». В эфире: {first_artist} — «{first_title}».\n"
@@ -39,6 +39,12 @@ DEFAULT_TEMPLATES = {
     "break": (
         "Вы слушаете {station}. Продолжаем плейлист «{playlist}». В эфире: {first_artist} — «{first_title}».\n"
         "Это {station}. Дальше в программе — трек «{first_title}», исполнитель — {first_artist}."
+    ),
+    "favorites": (
+        "А теперь — самое любимое! Треки, которые вы чаще всего отмечали сердечком на сайте {station}. "
+        "Начинаем: {first_artist} — «{first_title}».\n"
+        "Время для ваших хитов: дальше — самые любимые треки наших слушателей, по вашим лайкам. "
+        "Первым звучит «{first_title}», исполнитель — {first_artist}."
     ),
     "outro": (
         "На этом наш эфир подходит к концу. Спасибо, что провели {this_daypart} с {station}! "
@@ -76,6 +82,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "related_min_seconds": 90,
     "related_max_seconds": 480,
     "cache_days": 21,
+    # "Most favorited" section: songs listeners liked on the radio page.
+    "favorites_min_likes": 2,  # a song needs at least this many likes to be played
+    "favorites_days": 0,  # count likes from the last N days (0 = all time)
+    "favorites_rest_days": 6,  # a favorite that aired in the last N days waits its turn
+    "favorites_max_per_artist": 2,
+    "favorites_order": "countdown",  # countdown = most liked plays last; top = most liked first
     "templates": DEFAULT_TEMPLATES,
 }
 
@@ -90,6 +102,7 @@ DEFAULT_DAY = {
     "sections": 3,
     "shuffle": False,
     "long_playlist": "rotate",  # rotate = fit the show, least recently aired first; all = play everything
+    "favorites_min": 15,  # minutes of "most favorited" songs at the end of the show (0 = none)
 }
 
 DEFAULT_DAYS = {
@@ -136,6 +149,26 @@ CREATE TABLE IF NOT EXISTS plays (
     PRIMARY KEY (video_id, show_id)
 );
 CREATE INDEX IF NOT EXISTS plays_video ON plays (video_id, played_at);
+-- Listener likes. A listener is an anonymous id kept in the signed session cookie.
+CREATE TABLE IF NOT EXISTS liked_tracks (
+    video_id       TEXT PRIMARY KEY,
+    title          TEXT NOT NULL,
+    artist         TEXT NOT NULL,
+    thumbnail      TEXT NOT NULL DEFAULT '',
+    duration       REAL NOT NULL DEFAULT 0,
+    hidden         BOOLEAN NOT NULL DEFAULT FALSE,  -- left out of the "most favorited" section
+    first_liked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS likes (
+    video_id   TEXT NOT NULL,
+    listener   TEXT NOT NULL,
+    ip_hash    TEXT NOT NULL DEFAULT '',
+    show_id    TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (video_id, listener)
+);
+CREATE INDEX IF NOT EXISTS likes_listener ON likes (listener, created_at);
+CREATE INDEX IF NOT EXISTS likes_ip ON likes (video_id, ip_hash);
 CREATE TABLE IF NOT EXISTS lookup_cache (
     kind       TEXT NOT NULL,               -- musicbrainz2 | listenbrainz | deezer | ytsearch | ytmix
     key        TEXT NOT NULL,
@@ -287,6 +320,74 @@ async def last_played(video_ids: list[str]) -> dict[str, float]:
         video_ids,
     )
     return {r["video_id"]: r["t"] for r in rows}
+
+
+# ---------------------------------------------------------------- likes
+
+
+async def like(item: dict, listener: str, ip_hash: str, show_id: str, per_ip: int) -> bool:
+    """Record a like. False when this address already liked the song ``per_ip`` times."""
+    vid = item["video_id"]
+    if await fetchone("SELECT 1 FROM likes WHERE video_id = %s AND listener = %s", vid, listener):
+        return True
+    row = await fetchone("SELECT count(*) AS n FROM likes WHERE video_id = %s AND ip_hash = %s", vid, ip_hash)
+    if ip_hash and row and row["n"] >= per_ip:
+        return False
+    await execute(
+        """INSERT INTO liked_tracks (video_id, title, artist, thumbnail, duration) VALUES (%s, %s, %s, %s, %s)
+           ON CONFLICT (video_id) DO UPDATE SET title = EXCLUDED.title, artist = EXCLUDED.artist,
+             thumbnail = EXCLUDED.thumbnail, duration = EXCLUDED.duration""",
+        vid, item.get("title") or "", item.get("artist") or "", item.get("thumbnail") or "",
+        float(item.get("duration") or 0),
+    )
+    await execute(
+        "INSERT INTO likes (video_id, listener, ip_hash, show_id) VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
+        vid, listener, ip_hash, show_id,
+    )
+    return True
+
+
+async def unlike(video_id: str, listener: str) -> None:
+    await execute("DELETE FROM likes WHERE video_id = %s AND listener = %s", video_id, listener)
+
+
+async def like_counts(video_ids: list[str]) -> dict[str, int]:
+    if not video_ids:
+        return {}
+    rows = await fetch(
+        "SELECT video_id, count(*)::int AS n FROM likes WHERE video_id = ANY(%s) GROUP BY video_id", video_ids)
+    return {r["video_id"]: r["n"] for r in rows}
+
+
+async def liked_by(listener: str, limit: int = 2000) -> list[str]:
+    rows = await fetch(
+        "SELECT video_id FROM likes WHERE listener = %s ORDER BY created_at DESC LIMIT %s", listener, limit)
+    return [r["video_id"] for r in rows]
+
+
+async def favorite_ranking(days: int, limit: int = 200) -> list[dict]:
+    """Liked songs, most liked first. ``likes`` counts the last ``days`` days (0 = all time)."""
+    rows = await fetch(
+        """SELECT t.video_id, t.title, t.artist, t.thumbnail, t.duration, t.hidden,
+                  count(*) FILTER (WHERE %s = 0 OR l.created_at > now() - make_interval(days => %s))::int AS likes,
+                  count(*)::int AS total_likes,
+                  max(l.created_at) AS last_liked,
+                  (SELECT max(p.played_at) FROM plays p WHERE p.video_id = t.video_id) AS last_aired
+           FROM liked_tracks t JOIN likes l ON l.video_id = t.video_id
+           GROUP BY t.video_id
+           ORDER BY likes DESC, total_likes DESC, last_liked DESC
+           LIMIT %s""",
+        days, days, limit,
+    )
+    return [{k: _iso(v) for k, v in r.items()} for r in rows]
+
+
+async def set_favorite_hidden(video_id: str, hidden: bool) -> None:
+    await execute("UPDATE liked_tracks SET hidden = %s WHERE video_id = %s", hidden, video_id)
+
+
+async def clear_likes(video_id: str) -> None:
+    await execute("DELETE FROM likes WHERE video_id = %s", video_id)
 
 
 # ---------------------------------------------------------------- lookup cache

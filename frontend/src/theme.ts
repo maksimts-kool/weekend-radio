@@ -29,7 +29,14 @@ export const theme = createTheme({
 export const KIND_COLOR: Record<Section["kind"] | "voice", string> = {
   playlist: "teal",
   related: "blue",
+  favorites: "red",
   voice: "grape",
+};
+
+export const SECTION_LABEL: Record<Section["kind"], string> = {
+  playlist: "Playlist",
+  related: "Related",
+  favorites: "Most favorited",
 };
 
 /** Colour of each broadcast day, kept clear of the section colours above. */

@@ -8,7 +8,9 @@
     cancelled  an announced show that never went on air
 
 Every state is a square photo with a caption and buttons: one opens the radio site, and while a song
-plays another opens it on YouTube Music. While the show is on air its message is pinned
+plays others like it (the same likes as the radio page, one per Telegram user) and open it on
+YouTube Music. Like presses arrive by long-polling getUpdates; the count on the button follows likes
+from both places. While the show is on air its message is pinned
 (silently), so latecomers find it at the top of the chat.
 
 Formatting uses Telegram's HTML parse mode rather than MarkdownV2: both produce the same
@@ -34,9 +36,10 @@ import logging
 import os
 import re
 import time
+from collections import deque
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import httpx
 
@@ -61,6 +64,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "thread_id": "",  # topic in a forum-style group; empty = the main chat
     "pin_live": True,  # pin the message while the show is on air (needs the "pin messages" right)
     "song_button": True,  # a "YouTube Music" button under each song
+    "like_button": True,  # a "like" button under each song (same likes as the radio page)
     "queue_before_end": 30,  # seconds before a song ends to add the songs coming up (0 = off)
 }
 
@@ -141,7 +145,7 @@ def _playlist_line(playlist: dict | None) -> str | None:
 
 
 def _song_line(n: int, it: dict) -> str:
-    mark = " ✨" if it.get("source") == "related" else ""
+    mark = {"related": " ✨", "favorites": " ❤️"}.get(it.get("source") or "", "")
     return f"{n}. {esc(cut(it.get('artist'), 40))} — {esc(cut(it.get('title'), 60))}{mark}"
 
 
@@ -199,13 +203,15 @@ def _with_queue(lines: list[str | None], up_next: list[dict]) -> str:
         queue.pop()
 
 
-def view_intro(station: str, day: date, playlist: dict | None, up_next: list[dict], mixed: bool) -> dict:
+def view_intro(station: str, day: date, playlist: dict | None, up_next: list[dict], mixed: bool,
+               favorites: bool = False) -> dict:
     caption = _with_queue([
         _header("🔴", "В эфире", station),
         "",
         f"📅 {day_line(day)}",
         _playlist_line(playlist),
         "✨ Плюс похожие треки, подобранные под плейлист" if mixed else None,
+        "❤️ В финале — самые любимые треки слушателей" if favorites else None,
         "🎙 Ведущий открывает эфир",
     ], up_next)
     photo = (playlist or {}).get("thumbnail") or (up_next[0].get("thumbnail") if up_next else "") or ""
@@ -215,7 +221,10 @@ def view_intro(station: str, day: date, playlist: dict | None, up_next: list[dic
 def view_song(station: str, day: date, playlist: dict | None, item: dict, section: dict | None,
               up_next: list[dict] | None = None) -> dict:
     """The song on air. With ``up_next`` (sent as the song nears its end) the songs coming up are added."""
-    if item.get("source") == "related":
+    if item.get("source") == "favorites":
+        rank = item.get("rank")
+        origin = "❤️ <i>Любимое слушателей" + (f" · №{rank} по лайкам" if rank else "") + "</i>"
+    elif item.get("source") == "related":
         seeds = (section or {}).get("seeds") or []
         origin = "✨ <i>Похожий трек" + (f" · в духе: {esc(announce.join_names(seeds))}" if seeds else "") + "</i>"
     else:
@@ -236,7 +245,15 @@ def view_song(station: str, day: date, playlist: dict | None, item: dict, sectio
         f"📅 {day_line(day)}",
     ], up_next or [])
     buttons = [{"text": "▶️ Трек на YouTube Music", "url": url}] if url else []
-    return {"state": "next" if up_next else "song", "photo": item.get("thumbnail") or "", "caption": caption, "buttons": buttons}
+    view = {"state": "next" if up_next else "song", "photo": item.get("thumbnail") or "", "caption": caption,
+            "buttons": buttons}
+    if item.get("video_id"):
+        view["like"] = {"video_id": item["video_id"], "count": 0}  # filled in when sent
+    return view
+
+
+def like_text(count: int) -> str:
+    return f"❤️ Нравится · {count}" if count else "🤍 Нравится"
 
 
 def view_ended(station: str, day: date, played: int, next_start: datetime | None) -> dict:
@@ -347,17 +364,26 @@ async def square_photo(url: str) -> bytes | None:
     return None
 
 
-def markup(cfg: dict, view: dict | None = None) -> dict | None:
-    """Buttons under the message: the radio site, and the song's own link when there is one.
+def markup(cfg: dict, view: dict | None = None, likes: bool | None = None) -> dict | None:
+    """Buttons under the message: the radio site, then the song's like button and its own link.
 
-    An edit without buttons removes the old ones, so the song button goes away after the show.
+    The like button is there only while presses can be received (``likes``; by default whether
+    the bot is polling Telegram right now). An edit without buttons removes the old ones, so the
+    song buttons go away after the show.
     """
     rows = []
     url = str(cfg.get("site_url") or "").strip()
     if url:
         rows.append([{"text": cfg.get("button_text") or DEFAULT_CONFIG["button_text"], "url": url}])
+    song_row = []
+    like = (view or {}).get("like")
+    if like and cfg.get("like_button", True) and (polling_ok() if likes is None else likes):
+        song_row.append({"text": like_text(int(like.get("count") or 0)), "callback_data": f"like:{like['video_id']}"})
     if view and cfg.get("song_button", True) and view.get("buttons"):
-        rows.append(view["buttons"])
+        # Beside the like button the long label would be cut on phones.
+        song_row += [{**b, "text": "▶️ YouTube Music"} for b in view["buttons"]] if song_row else view["buttons"]
+    if song_row:
+        rows.append(song_row)
     return {"inline_keyboard": rows} if rows else None
 
 
@@ -452,6 +478,26 @@ async def edit(cfg: dict, message_id: int, view: dict) -> None:
             raise
 
 
+async def edit_buttons(cfg: dict, message_id: int, view: dict) -> None:
+    """Only the buttons (a new like count), without touching the picture or the caption."""
+    try:
+        await call(cfg["token"], "editMessageReplyMarkup", {
+            "chat_id": str(cfg["chat_id"]).strip(), "message_id": message_id,
+            "reply_markup": markup(cfg, view) or {"inline_keyboard": []}})
+    except TelegramError as exc:
+        if "not modified" not in str(exc).lower():
+            raise
+
+
+async def with_like_count(view: dict) -> dict:
+    """The view with the song's like count as it is now."""
+    like = view.get("like")
+    if not like:
+        return view
+    count = (await db.like_counts([like["video_id"]])).get(like["video_id"], 0)
+    return {**view, "like": {**like, "count": count}}
+
+
 async def check(cfg: dict) -> dict:
     """Bot name, and whether it can post in the chat."""
     if not cfg.get("token"):
@@ -475,18 +521,27 @@ async def check(cfg: dict) -> dict:
 
 
 async def recent_chats(token: str) -> list[dict]:
-    """Chats the bot has seen lately (being added to a group, messages there). Telegram keeps 24 h."""
+    """Chats the bot has seen lately (being added to a group, messages there). Telegram keeps 24 h.
+
+    While the like poller runs, it is the one reading updates (Telegram allows one reader), so
+    the chats come from what it has seen.
+    """
     if not token:
         raise TelegramError("Paste the bot token first")
+    if polling_ok() and _poll["token"] == token:
+        return _chats_from(list(_poll["recent"]))
     try:
-        updates = await call(token, "getUpdates", {
-            "timeout": 0, "allowed_updates": ["message", "channel_post", "my_chat_member", "chat_member"]})
+        updates = await call(token, "getUpdates", {"timeout": 0, "allowed_updates": UPDATE_TYPES})
     except TelegramError as exc:
         if exc.code == 409:
             raise TelegramError("This bot has a webhook set, so it can't list chats. Enter the chat ID by hand.") from None
         raise
+    return _chats_from(updates or [])
+
+
+def _chats_from(updates: list[dict]) -> list[dict]:
     chats: dict[str, dict] = {}
-    for u in updates or []:
+    for u in updates:
         for key in ("message", "channel_post", "my_chat_member", "chat_member", "edited_message"):
             obj = u.get(key) or {}
             chat = obj.get("chat")
@@ -513,6 +568,75 @@ async def play_through(cfg: dict, views: list[dict], pause: float = 5.0) -> None
     log.info("Telegram test message went through %d states", len(views))
 
 
+# ====================================================================== like presses (getUpdates)
+
+UPDATE_TYPES = ["message", "channel_post", "my_chat_member", "chat_member", "callback_query"]
+OnLike = Callable[[str, dict], Awaitable[str]]  # (video id, Telegram user) -> the answer shown to them
+_poll: dict[str, Any] = {"ok": False, "token": "", "recent": deque(maxlen=300)}
+
+
+def polling_ok() -> bool:
+    """Whether like presses are being received right now (else the like button is left out)."""
+    return bool(_poll["ok"])
+
+
+async def poll_updates(on_like: OnLike) -> None:
+    """Long-poll Telegram for presses of the like button, for as long as the API runs."""
+    offset, warned = 0, ""
+    while True:
+        cfg = await get_config()
+        if not ready(cfg) or not cfg.get("like_button", True):
+            _poll["ok"] = False
+            await asyncio.sleep(15)
+            continue
+        if cfg["token"] != _poll["token"]:
+            offset = 0
+            _poll.update(token=cfg["token"], ok=False)
+            _poll["recent"].clear()
+        try:
+            updates = await call(cfg["token"], "getUpdates",
+                                 {"offset": offset, "timeout": 20, "allowed_updates": UPDATE_TYPES})
+        except TelegramError as exc:
+            _poll["ok"] = False
+            webhook = "webhook" in str(exc).lower()
+            if str(exc) != warned:
+                log.warning("Telegram like button is off: %s", "the bot has a webhook set" if webhook else exc)
+                warned = str(exc)
+            # Another reader (a redeploy overlapping this one) goes away soon; a webhook stays.
+            await asyncio.sleep(300 if webhook else 10 if exc.code == 409 else 30)
+            continue
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Telegram polling failed")
+            await asyncio.sleep(30)
+            continue
+        if not _poll["ok"] and warned:
+            log.info("Telegram like button is back")
+        _poll["ok"], warned = True, ""
+        for u in updates or []:
+            offset = max(offset, int(u.get("update_id", 0)) + 1)
+            if u.get("callback_query"):
+                await _answer(cfg, u["callback_query"], on_like)
+            else:
+                _poll["recent"].append(u)
+
+
+async def _answer(cfg: dict, cq: dict, on_like: OnLike) -> None:
+    data = str(cq.get("data") or "")
+    text = ""
+    try:
+        if data.startswith("like:") and cq.get("from", {}).get("id"):
+            text = await on_like(data[5:], cq["from"])
+    except Exception:
+        log.exception("Telegram like failed")
+        text = "Не получилось. Попробуйте ещё раз."
+    try:  # stops the button's spinner; the text shows as a small toast
+        await call(cfg["token"], "answerCallbackQuery", {"callback_query_id": cq["id"], "text": text[:190]})
+    except TelegramError as exc:
+        log.info("Telegram: could not answer a button press: %s", exc)
+
+
 # ====================================================================== per-show message
 
 
@@ -526,7 +650,8 @@ class Notifier:
     if several pile up while Telegram is slow, only the newest is sent."""
 
     def __init__(self) -> None:
-        self._pending: dict[str, tuple[dict, frozenset[str] | None]] = {}
+        self._pending: dict[str, tuple[dict, frozenset[str] | None, bool]] = {}
+        self._song_views: dict[str, dict] = {}  # show id -> the song view its message shows (for like counts)
         self._workers: dict[str, asyncio.Task] = {}
         self._lock = asyncio.Lock()
         self._posted: set[str] = set()
@@ -536,9 +661,24 @@ class Notifier:
 
         With ``only_if``, only an existing message whose state is in that set is changed.
         """
-        self._pending[sid] = (view, frozenset(only_if) if only_if is not None else None)
+        self._pending[sid] = (view, frozenset(only_if) if only_if is not None else None, False)
         if only_if is None:
             self._posted.add(sid)
+        if view.get("like"):
+            self._song_views[sid] = view
+        else:
+            self._song_views.pop(sid, None)
+        self._start(sid)
+
+    def refresh_likes(self, sid: str, video_id: str) -> None:
+        """The song's like count changed: update the button, if the message shows that song."""
+        view = self._song_views.get(sid)
+        if not view or view["like"]["video_id"] != video_id or sid in self._pending:
+            return  # a pending update reads the count when it is sent
+        self._pending[sid] = (view, frozenset({"song", "next"}), True)
+        self._start(sid)
+
+    def _start(self, sid: str) -> None:
         worker = self._workers.get(sid)
         if worker is None or worker.done():
             self._workers[sid] = asyncio.create_task(self._run(sid), name=f"telegram-{sid}")
@@ -548,9 +688,9 @@ class Notifier:
 
     async def _run(self, sid: str) -> None:
         while sid in self._pending:
-            view, only_if = self._pending.pop(sid)
+            view, only_if, buttons_only = self._pending.pop(sid)
             try:
-                await self._apply(sid, view, only_if)
+                await self._apply(sid, view, only_if, buttons_only)
             except TelegramError as exc:
                 log.warning("Telegram (%s, %s): %s", sid, view["state"], exc)
             except Exception:
@@ -558,17 +698,25 @@ class Notifier:
             await asyncio.sleep(EDIT_GAP)
         self._workers.pop(sid, None)
 
-    async def _apply(self, sid: str, view: dict, only_if: frozenset[str] | None) -> None:
+    async def _apply(self, sid: str, view: dict, only_if: frozenset[str] | None, buttons_only: bool = False) -> None:
         async with self._lock:
             cfg = await get_config()
             if not ready(cfg):
                 return
+            view = await with_like_count(view)
             chat = str(cfg["chat_id"]).strip()
             posts: dict = await db.kv_get("telegram_posts", {}) or {}
             post = posts.get(sid)
             if post and post.get("chat_id") != chat:
                 post = None  # the chat was changed since
             if only_if is not None and (not post or post.get("state") not in only_if):
+                return
+            if buttons_only:
+                try:
+                    await edit_buttons(cfg, int(post["message_id"]), view)
+                except TelegramError as exc:
+                    if not any(m in str(exc).lower() for m in _GONE):
+                        raise
                 return
             if post:
                 try:

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, CopyButton, Loader, Slider, Tooltip } from "@mantine/core";
 import {
-  IconBroadcast, IconCalendarEvent, IconCheck, IconCopy, IconHeadphones, IconHistory, IconMicrophone2,
+  IconBroadcast, IconCalendarEvent, IconCheck, IconCopy, IconHeadphones, IconHeart, IconHeartFilled, IconHistory, IconMicrophone2,
   IconMusic, IconPlayerPauseFilled, IconPlayerPlayFilled, IconPlaylist, IconSparkles, IconTimeline,
   IconVolume, IconVolume2, IconVolume3, IconWorld,
   type Icon,
@@ -15,11 +15,15 @@ import "./radio.css";
 
 const STREAM_PATH = "/stream";
 
-const KIND_RU: Record<Section["kind"], string> = { playlist: "Из плейлиста", related: "Похожие треки" };
-const KIND_SHORT: Record<Section["kind"], string> = { playlist: "Плейлист", related: "Похожие" };
+const KIND_RU: Record<Section["kind"], string> = {
+  playlist: "Из плейлиста", related: "Похожие треки", favorites: "Любимое слушателей",
+};
+const KIND_SHORT: Record<Section["kind"], string> = { playlist: "Плейлист", related: "Похожие", favorites: "Любимое" };
 // "related" is a lighter shade of the brand blue so it stays readable on the dark background.
-const KIND_HEX: Record<Section["kind"] | "voice", string> = { playlist: "#01f5a9", related: "#5aa2ff", voice: "#b197fc" };
-const KIND_ICON: Record<Section["kind"], Icon> = { playlist: IconMusic, related: IconSparkles };
+const KIND_HEX: Record<Section["kind"] | "voice", string> = {
+  playlist: "#01f5a9", related: "#5aa2ff", favorites: "#ff7ab6", voice: "#b197fc",
+};
+const KIND_ICON: Record<Section["kind"], Icon> = { playlist: IconMusic, related: IconSparkles, favorites: IconHeart };
 
 const css = (vars: Record<string, string | number>) => vars as React.CSSProperties;
 
@@ -29,6 +33,7 @@ export function RadioPage() {
   useTick(250);
 
   const player = usePlayer(!!data?.on_air, !!data?.resuming);
+  const likes = useLikes(data?.likes);
   const [heroVisible, heroRef] = useInView();
 
   useEffect(() => {
@@ -56,16 +61,16 @@ export function RadioPage() {
         <TopBar data={data} />
         {live ? (
           <>
-            <div ref={heroRef}><NowPlaying data={live} now={now} player={player} /></div>
+            <div ref={heroRef}><NowPlaying data={live} now={now} player={player} likes={likes} /></div>
             <ShowTimeline data={live} now={now} />
             <div className="r-cols">
               <section className="r-section">
                 <Head icon={IconPlaylist} title="Далее в эфире" />
-                <TrackList items={live.up_next ?? []} empty="Это последний трек сегодняшнего эфира." numbered />
+                <TrackList items={live.up_next ?? []} empty="Это последний трек сегодняшнего эфира." numbered likes={likes} />
               </section>
               <section className="r-section">
                 <Head icon={IconHistory} title="Недавно звучали" />
-                <TrackList items={live.recent ?? []} empty="Эфир только начался." />
+                <TrackList items={live.recent ?? []} empty="Эфир только начался." likes={likes} canLike />
               </section>
             </div>
           </>
@@ -77,7 +82,7 @@ export function RadioPage() {
         <Schedule data={data} />
         <Footer data={data} />
       </div>
-      {live && <PlayerBar data={live} now={now} player={player} shown={!heroVisible} />}
+      {live && <PlayerBar data={live} now={now} player={player} likes={likes} shown={!heroVisible} />}
     </div>
   );
 }
@@ -332,9 +337,84 @@ function usePlayer(onAir: boolean, resuming: boolean) {
 
 type Player = ReturnType<typeof usePlayer>;
 
+// ---------------------------------------------------------------- likes
+
+/**
+ * Likes: the server keeps them (an anonymous id in this browser's cookie); counts arrive with
+ * every "now playing" update. A press shows at once and is undone if the server says no.
+ */
+function useLikes(counts: Record<string, number> | undefined) {
+  const [mine, setMine] = useState<Set<string>>(new Set());
+  const [own, setOwn] = useState<Record<string, number>>({}); // counts after our own presses
+  const [error, setError] = useState("");
+  const errorTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    fetch("/api/likes/mine", { cache: "no-store", credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : { video_ids: [] }))
+      .then((d: { video_ids: string[] }) => setMine(new Set(d.video_ids)))
+      .catch(() => {});
+  }, []);
+  useEffect(() => setOwn({}), [counts]); // fresh counts from the server win
+
+  const count = (id: string) => own[id] ?? counts?.[id] ?? 0;
+
+  const toggle = async (id: string) => {
+    const liked = !mine.has(id);
+    const flip = (on: boolean) => setMine((m) => {
+      const next = new Set(m);
+      if (on) next.add(id); else next.delete(id);
+      return next;
+    });
+    const before = count(id);
+    flip(liked);
+    setOwn((o) => ({ ...o, [id]: Math.max(0, before + (liked ? 1 : -1)) }));
+    try {
+      const res = await fetch("/api/likes", {
+        method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ video_id: id, liked }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d?.error || "Не получилось. Попробуйте ещё раз.");
+      setOwn((o) => ({ ...o, [id]: d.count }));
+    } catch (e) {
+      flip(!liked);
+      setOwn((o) => ({ ...o, [id]: before }));
+      setError(e instanceof Error ? e.message : String(e));
+      window.clearTimeout(errorTimer.current);
+      errorTimer.current = window.setTimeout(() => setError(""), 5000);
+    }
+  };
+
+  return { mine, count, toggle, error };
+}
+
+type Likes = ReturnType<typeof useLikes>;
+
+function LikeButton({ id, likes, size = "md" }: { id: string; likes: Likes; size?: "sm" | "md" | "lg" }) {
+  const on = likes.mine.has(id);
+  const n = likes.count(id);
+  const I = on ? IconHeartFilled : IconHeart;
+  return (
+    <button className="r-like" data-on={on || undefined} data-size={size} onClick={() => likes.toggle(id)}
+      aria-pressed={on} aria-label={on ? "Убрать из любимых" : "Нравится"}
+      title={on ? "Вам нравится. Нажмите ещё раз, чтобы убрать" : "Нравится: самые любимые треки звучат в конце эфира"}>
+      <I size={size === "lg" ? 26 : size === "md" ? 20 : 16} key={String(on)} />
+      {n > 0 && <span className="r-mono">{n}</span>}
+    </button>
+  );
+}
+
+/** Likes of a song that hasn't played yet: shown, but it can be liked only once it is on air. */
+function LikeCount({ n }: { n: number }) {
+  if (!n) return null;
+  return <span className="r-like-count r-mono" title="Отметки «нравится»"><IconHeartFilled size={12} />{n}</span>;
+}
+
 // ---------------------------------------------------------------- now playing
 
-function NowPlaying({ data, now, player }: { data: NowPayload; now: number; player: Player }) {
+function NowPlaying({ data, now, player, likes }: { data: NowPayload; now: number; player: Player; likes: Likes }) {
   const item = data.now!;
   const sec = data.show!.sections.find((s) => s.index === item.section);
   const kind = kindOf(item, sec);
@@ -357,6 +437,9 @@ function NowPlaying({ data, now, player }: { data: NowPayload; now: number; play
           <h1 className="r-title">{isJingle ? data.station.name : item.title}</h1>
           {!isVoice && <p className="r-artist">{item.artist}</p>}
           {!isVoice && sec?.kind === "related" && <p className="r-note">{sec.subtitle}</p>}
+          {!isVoice && sec?.kind === "favorites" && (
+            <p className="r-note">{item.rank ? `№${item.rank} среди любимых треков слушателей` : sec.subtitle}</p>
+          )}
           {isVoice && !isJingle && item.text && <blockquote className="r-quote">{item.text}</blockquote>}
         </div>
 
@@ -375,8 +458,9 @@ function NowPlaying({ data, now, player }: { data: NowPayload; now: number; play
               {player.playing ? "Вы слушаете эфир" : "Слушать эфир"}
               {player.playing && <Eq />}
             </strong>
-            <small>{player.message}</small>
+            <small>{likes.error || player.message}</small>
           </div>
+          {!isVoice && item.video_id && <LikeButton id={item.video_id} likes={likes} size="lg" />}
         </div>
       </div>
     </section>
@@ -454,7 +538,7 @@ function ShowTimeline({ data, now }: { data: NowPayload; now: number }) {
       </div>
 
       <div className="r-legend">
-        {(["playlist", "related"] as const).map((k) => {
+        {(["playlist", "related", "favorites"] as const).filter((k) => k === "playlist" || secs.some((s) => s.kind === k)).map((k) => {
           const K = KIND_ICON[k];
           return (
             <span key={k}>
@@ -468,7 +552,9 @@ function ShowTimeline({ data, now }: { data: NowPayload; now: number }) {
   );
 }
 
-function TrackList({ items, empty, numbered }: { items: Item[]; empty: string; numbered?: boolean }) {
+function TrackList({ items, empty, numbered, likes, canLike }: {
+  items: Item[]; empty: string; numbered?: boolean; likes: Likes; canLike?: boolean;
+}) {
   if (!items.length) return <p className="r-empty">{empty}</p>;
   return (
     <ol className="r-list">
@@ -481,9 +567,14 @@ function TrackList({ items, empty, numbered }: { items: Item[]; empty: string; n
             <span className="r-sub">
               <em>{t.artist}</em>
               {t.source === "related" && <span className="r-tag"><IconSparkles size={12} />похожий</span>}
+              {t.source === "favorites" && <span className="r-tag" data-fav><IconHeart size={12} />любимое</span>}
             </span>
           </div>
-          <span className="r-dur r-mono">{clock(t.duration)}</span>
+          <span className="r-row-end">
+            {t.video_id && (canLike ? <LikeButton id={t.video_id} likes={likes} size="sm" />
+              : <LikeCount n={likes.count(t.video_id)} />)}
+            <span className="r-dur r-mono">{clock(t.duration)}</span>
+          </span>
         </li>
       ))}
     </ol>
@@ -612,7 +703,9 @@ function Footer({ data }: { data: NowPayload }) {
 
 // ---------------------------------------------------------------- sticky player bar
 
-function PlayerBar({ data, now, player, shown }: { data: NowPayload; now: number; player: Player; shown: boolean }) {
+function PlayerBar({ data, now, player, likes, shown }: {
+  data: NowPayload; now: number; player: Player; likes: Likes; shown: boolean;
+}) {
   const item = data.now!;
   const isVoice = item.type === "announcement";
   const elapsed = Math.min(item.duration, Math.max(0, now - item.started_at));
@@ -633,6 +726,7 @@ function PlayerBar({ data, now, player, shown }: { data: NowPayload; now: number
             {player.playing && <Eq />}
           </span>
         </div>
+        {!isVoice && item.video_id && <LikeButton id={item.video_id} likes={likes} />}
         <VolumeControl player={player} />
       </div>
     </div>

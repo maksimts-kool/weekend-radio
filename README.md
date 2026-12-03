@@ -77,6 +77,22 @@ docker compose cp my-jingle.mp3 api:/data/assets/jingles/    # finished jingles,
 
 Listen to examples in `branding/samples/`.
 
+## Likes and "Most favorited"
+
+Listeners press the heart on the radio page (or the like button under the song in Telegram) for the song that is playing or one that played
+earlier in the show (songs coming up show their likes but can't be liked yet). No account is
+needed: each browser gets an anonymous id in its cookie, one like per song. One IP address can
+like a song at most 3 times (a household or an office), and at most 30 presses a minute.
+
+Every show ends with a **Most favorited** section: the most liked songs, as a countdown with the
+most liked one last (or most liked first), introduced by its own announcement. They leave the
+playlist for that night, and the playlist and related songs are planned around them. Configure it
+on the **Favorites** page: how many likes a song needs, whether likes count from all time or the
+last N days, how many days a song rests after it aired (any airing counts), songs per artist,
+and the order. The page lists the most liked songs and whether each will play; a song can be
+excluded, or its likes removed. The length is per day on **Schedule** ("Most favorited, min",
+0 = off, at most half the show). With too few liked songs the section is shorter or left out.
+
 ## Telegram
 
 The station can keep a group chat up to date (**Telegram** page in the control panel). One
@@ -88,8 +104,11 @@ message per show, edited in place as the show goes on:
    is a related song.
 4. **After the show**: thanks, how many songs played, and when the next show is.
 
-Every message has a button that opens the radio site, and each song also gets a YouTube Music
-button (its title links there too). Only the first message pings the group; the rest are silent
+Every message has a button that opens the radio site, and each song also gets a like button and a
+YouTube Music button (its title links there too). The like button counts together with the hearts on
+the radio page (one like per Telegram user, a second press takes it back), so Telegram likes also
+decide the "Most favorited" section. The bot receives the presses by polling Telegram, so it must not
+have a webhook set; the button is left out while presses can't be received. Only the first message pings the group; the rest are silent
 edits. While the show is on air the message is pinned (silently, if the bot has the "Pin
 messages" admin right) and unpinned afterwards. Groups with topics are supported. To set it up: create a bot with
 [@BotFather](https://t.me/BotFather), paste its token, add the bot to the group, send a message

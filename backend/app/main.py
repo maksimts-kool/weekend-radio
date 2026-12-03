@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
+import ipaddress
 import logging
 import re
+import secrets
 import time
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime
 
@@ -14,7 +18,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSock
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, config, db, logbuf, net, recommend, rotation, telegram, tts, youtube
+from . import auth, config, db, favorites, logbuf, net, recommend, rotation, telegram, tts, youtube
 from .liquidsoap import liquidsoap
 from .schedule import DAY_NAMES, occurrences
 from .station import Station, resume_point
@@ -113,6 +117,72 @@ async def ws(websocket: WebSocket) -> None:
         station.hub.clients.discard(websocket)
 
 
+# ---------------------------------------------------------------- likes
+
+LIKES_PER_ADDRESS = 3  # one song: at most this many listeners from one IP address (a household, an office)
+LIKE_BURST = 30  # like/unlike presses per address per minute
+_like_presses: dict[str, deque] = defaultdict(deque)
+_VIDEO_ID = re.compile(r"^[\w-]{6,20}$")
+
+
+def client_ip(request: Request) -> str:
+    """The listener's address: the last public one in X-Forwarded-For (proxies append theirs), else the peer."""
+    chain = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
+    for candidate in reversed(chain):
+        try:
+            if ipaddress.ip_address(candidate).is_global:
+                return candidate
+        except ValueError:
+            continue
+    return chain[0] if chain else (request.client.host if request.client else "")
+
+
+def _ip_hash(ip: str) -> str:
+    return hashlib.sha256(f"{config.secret_key()}:{ip}".encode()).hexdigest()[:24] if ip else ""
+
+
+def _listener(request: Request) -> str:
+    """Anonymous listener id, kept in the signed session cookie."""
+    if not request.session.get("listener"):
+        request.session["listener"] = secrets.token_urlsafe(12)
+    return request.session["listener"]
+
+
+@app.get("/api/likes/mine")
+async def my_likes(request: Request) -> dict:
+    listener = request.session.get("listener")
+    return {"video_ids": await db.liked_by(listener) if listener else []}
+
+
+@app.post("/api/likes")
+async def like(request: Request) -> dict:
+    data = await body(request)
+    video_id = str(data.get("video_id") or "")
+    if not _VIDEO_ID.match(video_id):
+        raise HTTPException(400, "Bad song")
+    ip = client_ip(request)
+    presses = _like_presses[ip]
+    now = time.monotonic()
+    while presses and presses[0] < now - 60:
+        presses.popleft()
+    if len(presses) >= LIKE_BURST:
+        raise HTTPException(429, "Слишком много нажатий. Попробуйте через минуту.")
+    presses.append(now)
+    listener = _listener(request)
+    liked = bool(data.get("liked", True))
+    if liked:
+        item = station.likeable(video_id)
+        if not item:
+            raise HTTPException(409, "Отметить можно только трек, который звучит или уже прозвучал в эфире.")
+        if not await db.like(item, listener, _ip_hash(ip), station.broadcast.show_id or "", LIKES_PER_ADDRESS):
+            raise HTTPException(429, "С этого адреса этот трек уже отметили несколько раз.")
+    else:
+        await db.unlike(video_id, listener)
+    await station.liked(video_id)
+    count = (await db.like_counts([video_id])).get(video_id, 0)
+    return {"video_id": video_id, "liked": liked, "count": count}
+
+
 @app.post("/api/internal/track")
 async def liquidsoap_track(request: Request) -> dict:
     """Liquidsoap's track-change callback (see liquidsoap/radio.liq)."""
@@ -175,6 +245,7 @@ async def admin_state(request: Request) -> dict:
                    "liquidsoap": await liquidsoap.alive()},
         "settings": settings,
         "defaults": {"templates": db.DEFAULT_TEMPLATES, "jingles": db.DEFAULT_JINGLES},
+        "favorites": await favorites.ranking(settings, now, 100),
         "days": days,
         "resolved": resolved,
         "library": library,
@@ -226,6 +297,8 @@ async def put_settings(request: Request) -> dict:
         if data["related_youtube_mix"] not in recommend.YOUTUBE_MIX_MODES:
             raise HTTPException(400, "YouTube Mix must be off, fallback or always")
         patch["related_youtube_mix"] = data["related_youtube_mix"]
+    if "favorites_order" in data:
+        patch["favorites_order"] = "top" if data["favorites_order"] == "top" else "countdown"
     if "jingle_music" in data:
         patch["jingle_music"] = "generated" if data["jingle_music"] == "generated" else "songs"
     if "station_name" in patch and not patch["station_name"]:
@@ -241,6 +314,10 @@ async def put_settings(request: Request) -> dict:
         "related_max_seconds": (60, 1800, "Longest related song"),
         "cache_days": (1, 365, "Cache days"),
         "jingle_every": (0, 20, "Jingle every N songs"),
+        "favorites_min_likes": (1, 1000, "Likes a favorite needs"),
+        "favorites_days": (0, 3650, "Count likes from the last days"),
+        "favorites_rest_days": (0, 365, "Days before a favorite plays again"),
+        "favorites_max_per_artist": (1, 20, "Favorites per artist"),
     }
     for key, (lo, hi, name) in limits.items():
         if key in data:
@@ -276,6 +353,8 @@ async def put_day(day: str, request: Request) -> dict:
         patch["duration_min"] = _int(data["duration_min"], 10, 360, "Duration")
     if "sections" in data:
         patch["sections"] = _int(data["sections"], 1, 8, "Sections")
+    if "favorites_min" in data:
+        patch["favorites_min"] = _int(data["favorites_min"], 0, 180, "Most favorited minutes")
     if "playlist_url" in data:
         url = str(data["playlist_url"]).strip()
         name = ""
@@ -435,6 +514,25 @@ async def live_stop() -> dict:
     return {"ok": True}
 
 
+# ====================================================================== admin: favorites
+
+
+@app.put("/api/admin/favorites/{video_id}", dependencies=[Depends(require_admin)])
+async def put_favorite(video_id: str, request: Request) -> dict:
+    data = await body(request)
+    if "hidden" in data:
+        await db.set_favorite_hidden(video_id, bool(data["hidden"]))
+    return {"ok": True}
+
+
+@app.delete("/api/admin/favorites/{video_id}", dependencies=[Depends(require_admin)])
+async def clear_favorite(video_id: str) -> dict:
+    """Remove every like of a song."""
+    await db.clear_likes(video_id)
+    await station.liked(video_id)
+    return {"ok": True}
+
+
 # ====================================================================== admin: Telegram
 
 
@@ -442,7 +540,7 @@ async def live_stop() -> dict:
 async def put_telegram(request: Request) -> dict:
     data = await body(request)
     patch: dict = {}
-    for key in ("enabled", "pin_live", "song_button"):
+    for key in ("enabled", "pin_live", "song_button", "like_button"):
         if key in data:
             patch[key] = bool(data[key])
     if "thread_id" in data:
@@ -501,7 +599,8 @@ async def telegram_chats() -> dict:
 async def telegram_preview() -> dict:
     cfg = await telegram.get_config()
     views = await station.telegram_samples()
-    return {"views": [{**v, "keyboard": (telegram.markup(cfg, v) or {}).get("inline_keyboard", [])} for v in views]}
+    return {"views": [{**v, "keyboard": (telegram.markup(cfg, v, likes=True) or {}).get("inline_keyboard", [])}
+                      for v in views]}
 
 
 @app.post("/api/admin/telegram/test", dependencies=[Depends(require_admin)])
