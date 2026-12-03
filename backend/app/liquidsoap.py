@@ -82,6 +82,26 @@ class Liquidsoap:
         lines = await self.command("show.queue")
         return " ".join(lines).split()
 
+    async def playing(self) -> list[dict[str, str]]:
+        """Metadata of the requests on air right now (several during a crossfade).
+
+        Liquidsoap 2.4 has no "request.on_air": the live requests that are not waiting in the
+        queue are the ones playing.
+        """
+        alive, queued = await self.commands("request.all", "show.queue")
+        rids = [r for r in " ".join(alive).split() if r not in set(" ".join(queued).split())]
+        if not rids:
+            return []
+        out = []
+        for lines in await self.commands(*(f"request.metadata {rid}" for rid in rids)):
+            meta = {}
+            for line in lines:
+                key, sep, value = line.partition("=")
+                if sep:
+                    meta[key.strip()] = value.strip().strip('"')
+            out.append(meta)
+        return out
+
     async def skip(self) -> None:
         await self.command("show.skip")
 

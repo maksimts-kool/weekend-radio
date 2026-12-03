@@ -45,6 +45,8 @@ class Broadcaster:
         self.listeners = 0
         self.peak_listeners = 0
         self._ended_at_index: int | None = None
+        self._lost_checks = 0  # watchdog: consecutive checks that found Liquidsoap's queue empty
+        self._last_queue_check = 0.0
         # set by Station
         self.on_item: Callable[[str, dict], Awaitable[None]] | None = None
         self.on_end: Callable[[str, bool], Awaitable[None]] | None = None
@@ -99,7 +101,21 @@ class Broadcaster:
         self.show_started = now - offset
         self.peak_listeners = self.listeners
         self._ended_at_index = None
+        self._lost_checks = 0
         log.info("ON AIR: %s (%d items queued, starting at item %d, %.0fs in)", show_id, len(uris), start_i + 1, offset)
+        await self._notify()
+
+    async def adopt(self, show_id: str, timeline: dict, show_started: float, index: int) -> None:
+        """Take over a show Liquidsoap is still playing (the API restarted, Liquidsoap didn't)."""
+        items = timeline["items"]
+        self.show_id, self.timeline, self.on_air = show_id, timeline, True
+        self.index = max(0, min(index, len(items) - 1))
+        self.show_started = show_started
+        self.item_started = show_started + float(items[self.index].get("start") or 0.0)
+        self.peak_listeners = self.listeners
+        self._ended_at_index = None
+        self._lost_checks = 0
+        log.info("ON AIR (picked up after a restart): %s, item %d", show_id, self.index + 1)
         await self._notify()
 
     async def skip(self) -> None:
@@ -168,14 +184,34 @@ class Broadcaster:
         if self.index == len(items) - 1 and now > item_end + 2:
             await self._finish(completed=True)
             return
-        # Safety net: queue empty long after the expected end (e.g. missed callbacks).
         expected_end = self.show_started + float(self.timeline["total"])
+        if self.index < len(items) - 1 and now < expected_end - 20 and now - self._last_queue_check > 9:
+            self._last_queue_check = now
+            await self._recover_if_lost(now)
+            return
+        # Safety net: queue empty long after the expected end (e.g. missed callbacks).
         if now > expected_end + 120:
             try:
                 if not await self.ls.queue():
                     await self._finish(completed=True)
             except LiquidsoapError:
                 pass
+
+    async def _recover_if_lost(self, now: float) -> None:
+        """Liquidsoap restarted mid-show (its queue is gone): put the show back where it should be."""
+        try:
+            lost = not await self.ls.queue() and not await self.ls.playing()
+        except LiquidsoapError:
+            return  # unreachable, probably restarting: check again shortly
+        self._lost_checks = self._lost_checks + 1 if lost else 0
+        if self._lost_checks < 2 or not self.on_air or not self.timeline or not self.show_id:
+            return
+        offset = now - self.show_started
+        log.warning("Liquidsoap lost the show (restarted?); putting it back on air %.0fs in", offset)
+        try:
+            await self.start(self.show_id, self.timeline, offset)
+        except LiquidsoapError as exc:
+            log.warning("Could not put the show back yet: %s", exc)
 
     async def poll_listeners(self) -> None:
         count = 0

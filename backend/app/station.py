@@ -22,6 +22,7 @@ from .showbuilder import BuildError, build_show
 log = logging.getLogger("radio.station")
 
 LATE_START_LIMIT = 15 * 60  # starting later than this joins the show in progress instead
+REJOIN_PATIENCE = 5 * 60  # after a restart, keep trying to get a live show back on air this long
 
 
 def resume_point(show: dict) -> float | None:
@@ -50,6 +51,8 @@ class Station:
         self._stored_start: dict[str, float] = {}  # show id -> show start last written to the DB
         self.telegram = telegram.Notifier()
         self._tg_timer: asyncio.Task | None = None  # adds the queue as the current song nears its end
+        self.resuming: str | None = None  # a show that was live before a restart and is coming back
+        self._rejoin_task: asyncio.Task | None = None
 
     def now(self) -> datetime:
         return datetime.now(config.TZ)
@@ -59,19 +62,32 @@ class Station:
     async def start(self) -> None:
         if await self._seed_library():
             log.info("Imported playlists from %s", config.PLAYLIST_SEED)
-        # After a restart: unfinished preparations start over; a show that was live goes
-        # back to "ready" (keeping started_at) so sync() rejoins it at the right point.
+        # After a restart (redeploy, crash, reboot): unfinished preparations start over, and a
+        # "Go live now" that was still preparing goes live once it is ready.
+        now = self.now()
         for show in await db.shows_with_status("preparing", "planned"):
-            if show["manual"]:  # a "Go live now" that a restart interrupted: don't leave it hanging
-                await db.update_show(show["id"], status="stopped", error="Interrupted by a server restart")
-            else:
+            if not show["manual"]:
+                await db.update_show(show["id"], status="planned")  # sync() prepares it again
+                continue
+            end = datetime.fromisoformat(show["scheduled_start"]) + timedelta(minutes=show["duration_min"])
+            if show["status"] == "preparing" and now < end:
                 await db.update_show(show["id"], status="planned")
-        for show in await db.shows_with_status("live"):
-            await db.update_show(show["id"], status="stopped" if show["manual"] else "ready")
-        try:
-            await liquidsoap.flush_and_skip()  # start from a clean queue
-        except LiquidsoapError as exc:
-            log.warning("%s (will retry when a show starts)", exc)
+                self.go_live_after_prep.add(show["id"])
+                self.prepare(show["id"])
+            elif show["status"] == "preparing":  # "planned" ones were cancelled: leave them
+                await db.update_show(show["id"], status="stopped", error="Interrupted by a server restart")
+        # A show that was live comes back on air at the point it would have reached by now.
+        live = sorted(await db.shows_with_status("live"), key=lambda s: s.get("started_at") or "", reverse=True)
+        for show in live[1:]:  # only one show can be on air
+            await db.update_show(show["id"], status="stopped", ended_at="now")
+        if live:
+            self.resuming = live[0]["id"]
+            self._rejoin_task = asyncio.create_task(self._rejoin_after_restart(live[0]["id"]), name="rejoin")
+        else:
+            try:
+                await liquidsoap.flush_and_skip()  # start from a clean queue
+            except LiquidsoapError as exc:
+                log.warning("%s (will retry when a show starts)", exc)
 
         s = self.scheduler
         s.add_job(self.sync, IntervalTrigger(seconds=30), id="sync", next_run_time=self.now())
@@ -82,8 +98,62 @@ class Station:
 
     async def shutdown(self) -> None:
         self.scheduler.shutdown(wait=False)
+        if self._rejoin_task:
+            self._rejoin_task.cancel()
         for t in self.prep_tasks.values():
             t.cancel()
+
+    async def _rejoin_after_restart(self, sid: str) -> None:
+        """Bring back the show that was live before the restart. Liquidsoap may still be playing
+        it (only the API restarted): then just pick it up, without a gap. Otherwise queue it again
+        from where it should be by now. Liquidsoap may still be starting, so keep trying a while."""
+        deadline = time.monotonic() + REJOIN_PATIENCE
+        last_error = ""
+        try:
+            while True:
+                show = await db.get_show(sid)
+                if not show or show["status"] != "live" or self.broadcast.on_air:
+                    return
+                try:
+                    if await self._rejoin(show):
+                        return
+                except LiquidsoapError as exc:
+                    if str(exc) != last_error:
+                        log.warning("Waiting for Liquidsoap to bring %s back on air: %s", sid, exc)
+                    last_error = str(exc)
+                if time.monotonic() > deadline:
+                    log.error("Could not bring %s back on air after the restart: %s", sid, last_error)
+                    # A scheduled show stays "ready", so sync() keeps trying while its slot lasts;
+                    # a manual one can be continued from the control panel.
+                    await db.update_show(sid, status="stopped" if show["manual"] else "ready",
+                                         error=f"Could not get back on air after a restart: {last_error}")
+                    return
+                await asyncio.sleep(5)
+        finally:
+            self.resuming = None
+            await self.publish()
+
+    async def _rejoin(self, show: dict) -> bool:
+        """One attempt to put a show that was live back on air. Raises LiquidsoapError."""
+        sid, timeline = show["id"], show["timeline"]
+        if not timeline or not show.get("started_at"):
+            await db.update_show(sid, status="stopped", ended_at="now", error="Interrupted by a server restart")
+            return True
+        started = datetime.fromisoformat(show["started_at"]).timestamp()
+        offset = time.time() - started
+        if offset >= float(timeline["total"]) - 30:  # it would have finished by now
+            await self._on_show_end(sid, True)
+            return True
+        playing = [m for m in await liquidsoap.playing() if m.get("wr_show") == sid]
+        if playing:
+            index = max(int(m.get("wr_index") or 0) for m in playing)
+            await self.broadcast.adopt(sid, timeline, started, index)
+        else:
+            await self.broadcast.start(sid, timeline, offset)
+            log.info("Back on air after a restart: %s, %.0fs in", sid, offset)
+        self._stored_start[sid] = self.broadcast.show_started
+        await db.update_show(sid, error=None)
+        return True
 
     async def _seed_library(self) -> int:
         if await db.get_library() or not config.PLAYLIST_SEED.exists():
@@ -550,6 +620,7 @@ class Station:
             "station": {"name": settings["station_name"], "tagline": settings["tagline"]},
             "server_time": time.time(),
             "on_air": b.on_air,
+            "resuming": bool(self.resuming) and not b.on_air,
             "listeners": b.listeners,
             "next_show": await self.next_show_info(),
             "schedule": await self.schedule_list(),
