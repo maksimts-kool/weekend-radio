@@ -1,0 +1,78 @@
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+from app import telegram
+
+TZ = ZoneInfo("Europe/Tallinn")
+FRI = datetime(2026, 12, 4, 20, 0, tzinfo=TZ)
+PLAYLIST = {"name": "Best <of> 2026", "period": "2026-11", "thumbnail": "https://img/pl.jpg"}
+
+
+def song(i, source="playlist", **kw):
+    return {"type": "track", "section": 0, "source": source, "title": f"Song {i}", "artist": f"Artist {i}",
+            "duration": 215, "thumbnail": f"https://img/{i}.jpg", **kw}
+
+
+def test_day_and_period_words():
+    assert telegram.day_line(date(2026, 12, 4)) == "Пятница, 4 декабря"
+    assert telegram.mmss(215) == "3:35"
+
+
+def test_announce_has_no_songs_and_escapes_html():
+    v = telegram.view_announce("SBA", FRI, 120, PLAYLIST)
+    assert v["state"] == "announce" and v["photo"] == "https://img/pl.jpg"
+    assert "начало в 20:00" in v["caption"] and "Два часа" in v["caption"]
+    assert "Best &lt;of&gt; 2026" in v["caption"]
+    assert "Далее" not in v["caption"]
+
+
+def test_intro_lists_queue_and_fits_caption_limit():
+    queue = [song(i, title="T" * 200, artist="A" * 200) for i in range(10)]
+    v = telegram.view_intro("SBA", date(2026, 12, 4), PLAYLIST, queue, mixed=True)
+    assert v["state"] == "intro" and "<blockquote expandable>1. " in v["caption"]
+    assert len(v["caption"]) <= telegram.CAPTION_LIMIT
+    assert "\n\n\n" not in v["caption"]
+
+
+def test_queue_collapses_when_long():
+    short = telegram.view_intro("SBA", date(2026, 12, 4), PLAYLIST, [song(i) for i in range(3)], mixed=False)
+    long = telegram.view_intro("SBA", date(2026, 12, 4), PLAYLIST, [song(i) for i in range(5)], mixed=False)
+    assert "<blockquote>" in short["caption"] and "<blockquote expandable>" in long["caption"]
+
+
+def test_song_links_to_youtube_music_and_gets_a_button():
+    v = telegram.view_song("SBA", date(2026, 12, 4), PLAYLIST, song(1, video_id="abc_123", title='AC/DC "Live"'), None)
+    assert '<a href="https://music.youtube.com/watch?v=abc_123"><b>AC/DC "Live"</b></a>' in v["caption"]
+    cfg = {**telegram.DEFAULT_CONFIG, "site_url": "https://radio.example.com"}
+    rows = telegram.markup(cfg, v)["inline_keyboard"]
+    assert rows[0][0]["url"] == "https://radio.example.com" and rows[1][0]["url"].endswith("abc_123")
+    assert len(telegram.markup({**cfg, "song_button": False}, v)["inline_keyboard"]) == 1
+    assert telegram.markup({**telegram.DEFAULT_CONFIG}, {"state": "ended"}) is None
+
+
+def test_song_says_where_it_comes_from_without_queue():
+    v = telegram.view_song("SBA", date(2026, 12, 4), PLAYLIST, song(1), None)
+    assert v["photo"] == "https://img/1.jpg" and "Из плейлиста «Best &lt;of&gt; 2026»" in v["caption"]
+    assert "Далее" not in v["caption"]
+    rel = telegram.view_song("SBA", date(2026, 12, 4), PLAYLIST, song(2, "related"), {"seeds": ["Muse", "Placebo"]})
+    assert "Похожий трек · в духе: Muse и Placebo" in rel["caption"]
+
+
+def test_ended_counts_songs_and_names_next_show():
+    v = telegram.view_ended("SBA", date(2026, 12, 4), 21, datetime(2026, 12, 5, 20, 0, tzinfo=TZ))
+    assert "Прозвучал 21 трек" not in v["caption"] and "Прозвучало 21 трек." in v["caption"]
+    assert "суббота, 5 декабря, в 20:00" in v["caption"]
+
+
+def test_public_config_hides_token():
+    cfg = telegram.public_config({**telegram.DEFAULT_CONFIG, "token": "123456:ABCDEFGHIJKLMNOPQRSTUVWXyz"})
+    assert "token" not in cfg and cfg["token_set"] and cfg["token_hint"] == "123456:…WXyz"
+
+
+def test_song_near_its_end_adds_whats_next():
+    queue = [song(i) for i in range(2, 5)]
+    v = telegram.view_song("SBA", date(2026, 12, 4), PLAYLIST, song(1), None, up_next=queue)
+    assert v["state"] == "next" and "Далее в эфире" in v["caption"] and "1. Artist 2 — Song 2" in v["caption"]
+    assert "Song 1" in v["caption"]  # still the current song
+    plain = telegram.view_song("SBA", date(2026, 12, 4), PLAYLIST, song(1), None, up_next=[])
+    assert plain["state"] == "song" and "Далее" not in plain["caption"]

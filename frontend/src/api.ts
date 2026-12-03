@@ -185,6 +185,38 @@ export interface Show extends ShowSummary {
   timeline: Timeline | null;
 }
 
+export interface TelegramConfig {
+  enabled: boolean;
+  chat_id: string;
+  site_url: string;
+  announce_minutes: number;
+  button_text: string;
+  queue_size: number;
+  /** Topic in a group with topics; empty = the main chat. */
+  thread_id: string;
+  pin_live: boolean;
+  song_button: boolean;
+  /** Seconds before a song ends to add the songs coming up; 0 = off. */
+  queue_before_end: number;
+  token_set: boolean;
+  /** "123456:…abcd": enough to recognise the saved token. */
+  token_hint: string;
+}
+
+export interface TelegramView {
+  state: "announce" | "intro" | "song" | "next" | "ended" | "cancelled";
+  /** Picture URL; empty = the station cover. */
+  photo: string;
+  /** Telegram HTML (b, i, a, blockquote), escaped by the server. */
+  caption: string;
+  /** Inline keyboard rows as they will be sent. */
+  keyboard: { text: string; url: string }[][];
+}
+
+export interface TelegramPreview {
+  views: TelegramView[];
+}
+
 export interface AdminState {
   now: NowPayload;
   engine: {
@@ -209,6 +241,7 @@ export interface AdminState {
   upcoming: { id: string; day: DayName; start: string; duration_min: number }[];
   timezone: string;
   server_time: number;
+  telegram: TelegramConfig;
   integrations: {
     youtube_api: boolean;
     musicbrainz_contact: boolean;

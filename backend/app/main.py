@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSock
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import config, db, logbuf, net, recommend, rotation, tts, youtube
+from . import config, db, logbuf, net, recommend, rotation, telegram, tts, youtube
 from .liquidsoap import liquidsoap
 from .schedule import DAY_NAMES, occurrences
 from .station import Station, resume_point
@@ -24,6 +24,7 @@ log = logging.getLogger("radio.web")
 config.ensure_dirs()
 
 station = Station()
+_background: set[asyncio.Task] = set()  # keeps fire-and-forget tasks alive
 ADMIN_PASSWORD = config.admin_password()
 
 
@@ -188,6 +189,7 @@ async def admin_state() -> dict:
         ][:6],
         "timezone": config.TZ_NAME,
         "server_time": time.time(),
+        "telegram": telegram.public_config(await telegram.get_config()),
         "integrations": {
             "youtube_api": bool(config.YOUTUBE_API_KEY),
             "musicbrainz_contact": config.MUSICBRAINZ_CONTACT != "self-hosted",
@@ -430,6 +432,94 @@ async def live_skip() -> dict:
 async def live_stop() -> dict:
     await station.broadcast.stop()
     return {"ok": True}
+
+
+# ====================================================================== admin: Telegram
+
+
+@app.put("/api/admin/telegram", dependencies=[Depends(require_admin)])
+async def put_telegram(request: Request) -> dict:
+    data = await body(request)
+    patch: dict = {}
+    for key in ("enabled", "pin_live", "song_button"):
+        if key in data:
+            patch[key] = bool(data[key])
+    if "thread_id" in data:
+        thread = str(data["thread_id"] or "").strip()
+        if thread and not thread.isdigit():
+            raise HTTPException(400, "Topic ID is a number (leave it empty for the main chat)")
+        patch["thread_id"] = thread
+    if data.get("token"):  # an empty field keeps the saved token
+        token = str(data["token"]).strip()
+        if not re.fullmatch(r"\d+:[\w-]{20,}", token):
+            raise HTTPException(400, "That doesn't look like a bot token (123456789:AA…) from @BotFather")
+        patch["token"] = token
+    if data.get("clear_token"):
+        patch["token"] = ""
+    if "chat_id" in data:
+        chat = str(data["chat_id"]).strip()
+        if chat and not re.fullmatch(r"-?\d+|@\w{4,}", chat):
+            raise HTTPException(400, "Chat ID is a number like -1001234567890, or @channelname")
+        patch["chat_id"] = chat
+    if "site_url" in data:
+        url = str(data["site_url"]).strip()
+        if url and not re.match(r"^https?://[^\s/]+\.[^\s]+$", url):
+            raise HTTPException(400, "Site link must be a public address like https://radio.example.com")
+        patch["site_url"] = url[:300]
+    if "button_text" in data:
+        patch["button_text"] = str(data["button_text"]).strip()[:60] or telegram.DEFAULT_CONFIG["button_text"]
+    if "announce_minutes" in data:
+        patch["announce_minutes"] = _int(data["announce_minutes"], 5, 720, "Announce time")
+    if "queue_before_end" in data:
+        patch["queue_before_end"] = _int(data["queue_before_end"], 0, 300, "Queue before a song ends")
+    if "queue_size" in data:
+        patch["queue_size"] = _int(data["queue_size"], 1, 10, "Songs in the intro")
+    cfg = await telegram.save_config(patch)
+    if telegram.ready(cfg):
+        await station.sync()  # a show starting soon gets its announcement now
+    return telegram.public_config(cfg)
+
+
+@app.post("/api/admin/telegram/check", dependencies=[Depends(require_admin)])
+async def telegram_check() -> dict:
+    try:
+        return await telegram.check(await telegram.get_config())
+    except telegram.TelegramError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/admin/telegram/chats", dependencies=[Depends(require_admin)])
+async def telegram_chats() -> dict:
+    try:
+        return {"chats": await telegram.recent_chats((await telegram.get_config())["token"])}
+    except telegram.TelegramError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/admin/telegram/preview", dependencies=[Depends(require_admin)])
+async def telegram_preview() -> dict:
+    cfg = await telegram.get_config()
+    views = await station.telegram_samples()
+    return {"views": [{**v, "keyboard": (telegram.markup(cfg, v) or {}).get("inline_keyboard", [])} for v in views]}
+
+
+@app.post("/api/admin/telegram/test", dependencies=[Depends(require_admin)])
+async def telegram_test() -> dict:
+    cfg = await telegram.get_config()
+    if not cfg["token"] or not str(cfg["chat_id"]).strip():
+        raise HTTPException(400, "Save the bot token and the chat first")
+    views = await station.telegram_samples()
+
+    async def run() -> None:
+        try:
+            await telegram.play_through(cfg, views)
+        except telegram.TelegramError as exc:
+            log.warning("Telegram test failed: %s", exc)
+
+    task = asyncio.create_task(run())
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+    return {"states": len(views)}
 
 
 # ====================================================================== admin: audio

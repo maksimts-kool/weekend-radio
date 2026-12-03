@@ -6,17 +6,17 @@ import asyncio
 import json
 import logging
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from . import config, db, media, rotation
+from . import config, db, media, rotation, telegram
 from .broadcast import Broadcaster, Hub
 from .liquidsoap import LiquidsoapError, liquidsoap
-from .schedule import DAY_NAMES, Occurrence, current_or_next, occurrences, show_id as make_show_id
+from .schedule import DAY_NAMES, Occurrence, current_or_next, next_after, occurrences, show_id as make_show_id
 from .showbuilder import BuildError, build_show
 
 log = logging.getLogger("radio.station")
@@ -48,6 +48,8 @@ class Station:
         self.progress: dict[str, dict] = {}
         self.go_live_after_prep: set[str] = set()
         self._stored_start: dict[str, float] = {}  # show id -> show start last written to the DB
+        self.telegram = telegram.Notifier()
+        self._tg_timer: asyncio.Task | None = None  # adds the queue as the current song nears its end
 
     def now(self) -> datetime:
         return datetime.now(config.TZ)
@@ -124,7 +126,9 @@ class Station:
             if now >= occ.end:
                 if show and show["status"] in ("planned", "ready"):
                     await db.update_show(sid, status="missed")
+                    await self._tg_cancelled(occ)
                 continue
+            await self._tg_announce(occ, show, now)
             prep_at = occ.start - lead
             if now < prep_at:
                 self._date_job(f"prep:{sid}", prep_at, self._job_prepare, occ)
@@ -204,6 +208,7 @@ class Station:
     async def _on_item(self, sid: str, item: dict) -> None:
         if item.get("type") == "track" and item.get("video_id"):
             await db.record_play(item["video_id"], sid)
+        await self._tg_on_item(sid, item)
         # Keep the stored start in step with skips, so a restart rejoins at the right item.
         started = self.broadcast.show_started
         if abs(started - self._stored_start.get(sid, started)) > 2:
@@ -212,6 +217,152 @@ class Station:
 
     async def _on_show_end(self, sid: str, completed: bool) -> None:
         await db.update_show(sid, status="done" if completed else "stopped", ended_at="now")
+        await self._tg_ended(sid)
+
+    # ---------------------------------------------------------------- Telegram
+
+    async def _station_name(self) -> str:
+        return (await db.get_settings())["station_name"]
+
+    async def _tg_playlist(self, day: str, when: datetime) -> dict | None:
+        """Name, period and cover of the playlist a day plays, before the show is built."""
+        library = await db.get_library()
+        res = rotation.resolve((await db.get_days())[day], library, when.date())
+        if not res:
+            return None
+        entry = next((e for e in library if e["period"] == res["period"] or e["url"] == res["url"]), None)
+        return {"name": res["name"] or (entry or {}).get("name", ""), "period": res["period"],
+                "thumbnail": (entry or {}).get("thumbnail", "")}
+
+    async def _tg_next_start(self) -> datetime | None:
+        nxt = await self.next_show_info()
+        return datetime.fromisoformat(nxt["starts_at"]) if nxt else None
+
+    async def _tg_announce(self, occ: Occurrence, show: dict | None, now: datetime) -> None:
+        """Post the "coming up" message once the show is close enough."""
+        cfg = await telegram.get_config()
+        if not telegram.ready(cfg) or now >= occ.start:
+            return
+        if now < occ.start - timedelta(minutes=int(cfg.get("announce_minutes") or 60)):
+            return
+        if show and show["status"] not in ("planned", "preparing", "ready"):
+            return
+        if await self.telegram.has_post(occ.show_id):
+            return
+        view = telegram.view_announce(await self._station_name(), occ.start, occ.duration_min,
+                                      await self._tg_playlist(occ.day, occ.start))
+        self.telegram.update(occ.show_id, view)
+
+    async def _tg_cancelled(self, occ: Occurrence) -> None:
+        view = telegram.view_cancelled(await self._station_name(), occ.start, await self._tg_next_start())
+        self.telegram.update(occ.show_id, view, only_if={"announce"})
+
+    @staticmethod
+    def _show_date(sid: str) -> date:
+        try:
+            return date.fromisoformat(sid[:10])
+        except ValueError:
+            return datetime.now(config.TZ).date()
+
+    def tg_live_view(self, sid: str, timeline: dict, index: int, station: str, queue_size: int,
+                     with_queue: bool = False) -> dict | None:
+        """The on-air message for item ``index``: the song, or the intro while the show opens.
+
+        ``with_queue``: the song plus the songs coming up (sent as the song nears its end).
+        """
+        items = timeline["items"]
+        if not 0 <= index < len(items):
+            return None
+        item = items[index]
+        day = self._show_date(sid)
+        playlist = timeline.get("playlist")
+        if item["type"] == "track":
+            section = next((s for s in timeline.get("sections", []) if s["index"] == item.get("section")), None)
+            up_next = [it for it in items[index + 1:] if it["type"] == "track"][:queue_size] if with_queue else None
+            return telegram.view_song(station, day, playlist, item, section, up_next)
+        if any(it["type"] == "track" for it in items[:index]):
+            return None  # an announcement between songs: the last song's message stays
+        up_next = [it for it in items[index + 1:] if it["type"] == "track"][:queue_size]
+        return telegram.view_intro(station, day, playlist, up_next, timeline.get("mode") == "mixed")
+
+    async def _tg_on_item(self, sid: str, item: dict) -> None:
+        cfg = await telegram.get_config()
+        tl = self.broadcast.timeline
+        if not telegram.ready(cfg) or not tl:
+            return
+        index, station, size = self.broadcast.index, await self._station_name(), int(cfg.get("queue_size") or 5)
+        view = self.tg_live_view(sid, tl, index, station, size)
+        if view:
+            self.telegram.update(sid, view)
+        if self._tg_timer:
+            self._tg_timer.cancel()
+            self._tg_timer = None
+        lead = int(cfg.get("queue_before_end") or 0)
+        if lead and item.get("type") == "track":
+            # Shortly before the song ends, add the songs coming up (half the song at most for short ones).
+            ends = self.broadcast.item_started + float(item["duration"])
+            delay = ends - min(float(lead), float(item["duration"]) / 2) - time.time()
+            self._tg_timer = asyncio.create_task(self._tg_queue_later(sid, index, max(delay, 0.0), station, size))
+
+    async def _tg_queue_later(self, sid: str, index: int, delay: float, station: str, size: int) -> None:
+        await asyncio.sleep(delay)
+        b = self.broadcast
+        if not b.on_air or b.show_id != sid or b.index != index or not b.timeline:
+            return  # skipped, stopped or already moved on
+        view = self.tg_live_view(sid, b.timeline, index, station, size, with_queue=True)
+        if view and view["state"] == "next":  # nothing after the last song: leave it as it is
+            self.telegram.update(sid, view)
+
+    async def _tg_ended(self, sid: str) -> None:
+        row = await db.fetchone("SELECT count(*) AS n FROM plays WHERE show_id = %s", sid)
+        view = telegram.view_ended(await self._station_name(), self._show_date(sid), int((row or {}).get("n") or 0),
+                                   await self._tg_next_start())
+        self.telegram.update(sid, view, only_if={"announce", "intro", "song", "next"})
+
+    async def telegram_samples(self) -> list[dict]:
+        """Every message state, filled with the next show and the newest built timeline."""
+        cfg = await telegram.get_config()
+        station = await self._station_name()
+        days = await db.get_days()
+        now = self.now()
+        occ = next((o for o in occurrences(days, now) if o.start > now), None)
+        start = occ.start if occ else now.replace(hour=20, minute=0, second=0, microsecond=0)
+        duration = occ.duration_min if occ else 120
+        playlist = await self._tg_playlist(occ.day, occ.start) if occ else None
+
+        built = await db.fetchone(
+            "SELECT id, timeline FROM shows WHERE timeline IS NOT NULL ORDER BY scheduled_start DESC LIMIT 1")
+        if built:
+            sid, tl = built["id"], built["timeline"]
+        else:
+            sid = f"{start:%Y-%m-%d}-sample"
+            tl = {"playlist": playlist or {"name": "Лучшее за ноябрь–декабрь", "period": rotation.key_for(start.date())},
+                  "mode": "mixed", "sections": [
+                      {"index": 0, "kind": "playlist", "seeds": []},
+                      {"index": 1, "kind": "related", "seeds": ["Artist One", "Artist Two"]}],
+                  "items": [{"type": "announcement", "kind": "intro", "section": 0}] + [
+                      {"type": "track", "section": 0, "source": "playlist", "title": f"Song {i}",
+                       "artist": f"Artist {i}", "duration": 200 + i * 7, "thumbnail": ""} for i in range(1, 7)] + [
+                      {"type": "track", "section": 1, "source": "related", "title": "Related song",
+                       "artist": "Similar Artist", "duration": 231, "thumbnail": ""}]}
+        items = tl["items"]
+        q = int(cfg.get("queue_size") or 5)
+        intro_i = next((i for i, it in enumerate(items) if it.get("kind") == "intro"), 0)
+        tracks = [i for i, it in enumerate(items) if it["type"] == "track"]
+        related = next((i for i in tracks if items[i].get("source") == "related"), None)
+        views = [telegram.view_announce(station, start, duration, playlist or tl.get("playlist"))]
+        for i in [intro_i] + tracks[:1] + ([related] if related is not None else []):
+            v = self.tg_live_view(sid, tl, i, station, q)
+            if v:
+                views.append(v)
+            if tracks and i == tracks[0] and cfg.get("queue_before_end"):
+                ending = self.tg_live_view(sid, tl, i, station, q, with_queue=True)
+                if ending and ending["state"] == "next":
+                    views.append(ending)
+        after = next_after(days, start + timedelta(minutes=duration))
+        views.append(telegram.view_ended(station, self._show_date(sid), len(tracks), after.start if after else None))
+        views.append(telegram.view_cancelled(station, start, after.start if after else None))
+        return views
 
     async def cleanup(self) -> None:
         settings = await db.get_settings()

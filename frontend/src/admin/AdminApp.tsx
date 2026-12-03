@@ -3,7 +3,7 @@ import {
   AppShell, Burger, Button, Center, Code, Group, Loader, NavLink, Paper, PasswordInput, Stack, Text, Title,
 } from "@mantine/core";
 import {
-  IconBroadcast, IconCalendarEvent, IconExternalLink, IconListDetails, IconLogout, IconPlaylist, IconSettings,
+  IconBrandTelegram, IconBroadcast, IconCalendarEvent, IconExternalLink, IconListDetails, IconLogout, IconPlaylist, IconSettings,
   IconTerminal2, type Icon,
 } from "@tabler/icons-react";
 import { useDisclosure, useMediaQuery } from "@mantine/hooks";
@@ -18,6 +18,7 @@ import { PlaylistsPane } from "./PlaylistsPane";
 import { SchedulePane } from "./SchedulePane";
 import { SettingsPane } from "./SettingsPane";
 import { SideStatus } from "./SideStatus";
+import { TelegramPane } from "./TelegramPane";
 import "./admin.css";
 import { ShowsPane } from "./ShowsPane";
 
@@ -27,6 +28,7 @@ const PANES: readonly { id: string; label: string; icon: Icon; el: () => React.J
   { id: "schedule", label: "Schedule", icon: IconCalendarEvent, el: SchedulePane },
   { id: "shows", label: "Shows", icon: IconListDetails, el: ShowsPane },
   { id: "settings", label: "Settings", icon: IconSettings, el: SettingsPane },
+  { id: "telegram", label: "Telegram", icon: IconBrandTelegram, el: TelegramPane },
   { id: "log", label: "Log", icon: IconTerminal2, el: LogPane },
 ];
 type PaneId = string;

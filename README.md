@@ -77,6 +77,25 @@ docker compose cp my-jingle.mp3 api:/data/assets/jingles/    # finished jingles,
 
 Listen to examples in `branding/samples/`.
 
+## Telegram
+
+The station can keep a group chat up to date (**Telegram** page in the control panel). One
+message per show, edited in place as the show goes on:
+
+1. **Before air** (1 hour by default): day, start time, length and the playlist.
+2. **Intro**: on air, with the songs coming up next.
+3. **Every song**: its cover, title, artist, the day, and whether it comes from the playlist or
+   is a related song.
+4. **After the show**: thanks, how many songs played, and when the next show is.
+
+Every message has a button that opens the radio site, and each song also gets a YouTube Music
+button (its title links there too). Only the first message pings the group; the rest are silent
+edits. While the show is on air the message is pinned (silently, if the bot has the "Pin
+messages" admin right) and unpinned afterwards. Groups with topics are supported. To set it up: create a bot with
+[@BotFather](https://t.me/BotFather), paste its token, add the bot to the group, send a message
+there, press **Find chats**, fill in the site link and press **Send test message**. See
+`branding/samples/telegram-messages.png` for what the messages look like.
+
 ## Branding
 
 `branding/` holds the SBA logo (original + transparent cut-out), an app icon, and banners
