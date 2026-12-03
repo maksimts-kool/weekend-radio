@@ -68,6 +68,8 @@ export interface NowPayload {
   station: { name: string; tagline: string };
   server_time: number;
   on_air: boolean;
+  /** A show that was live before a server restart is coming back on air. */
+  resuming?: boolean;
   listeners: number;
   next_show: NextShow | null;
   schedule: ScheduleDay[];

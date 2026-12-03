@@ -169,6 +169,11 @@ control panel.
 
 ## Operating it
 
+- **Restarts and redeploys**: a show that was on air comes back by itself. If only the API
+  restarted, Liquidsoap keeps playing and the API picks the show up without a gap; if
+  Liquidsoap restarted too, the show is queued again at the point it would have reached. A
+  "Go live now" that was still preparing carries on preparing and goes live. Listeners don't
+  need to do anything: the page reconnects and starts the sound again by itself.
 - **Update yt-dlp**: it updates itself on every API start (`YTDLP_AUTO_UPDATE=true`).
   If downloads start failing, run `docker compose restart api`.
 - **"Sign in to confirm you're not a bot"**: YouTube blocks most cloud IPs (Azure, AWS,

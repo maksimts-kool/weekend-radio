@@ -28,7 +28,7 @@ export function RadioPage() {
   const now = Date.now() / 1000 + clockOffset;
   useTick(250);
 
-  const player = usePlayer(!!data?.on_air);
+  const player = usePlayer(!!data?.on_air, !!data?.resuming);
   const [heroVisible, heroRef] = useInView();
 
   useEffect(() => {
@@ -69,6 +69,8 @@ export function RadioPage() {
               </section>
             </div>
           </>
+        ) : data.resuming ? (
+          <BackSoon player={player} />
         ) : (
           <NextShow data={data} now={now} />
         )}
@@ -171,26 +173,85 @@ function TopBar({ data }: { data: NowPayload }) {
 
 // ---------------------------------------------------------------- player
 
-function usePlayer(onAir: boolean) {
+const LISTENING_KEY = "wr-listening"; // when this tab last listened: carry on after a reload
+const RESUME_AFTER_RELOAD_MS = 10 * 60 * 1000;
+
+/**
+ * The stream player. Once the listener presses play it keeps them connected: if the stream
+ * drops (a redeploy, a server restart, a network blip) it reconnects by itself, and if the
+ * show goes off air because the server restarted, it waits and rejoins when the show is back.
+ */
+function usePlayer(onAir: boolean, resuming: boolean) {
   const audio = useRef<HTMLAudioElement | null>(null);
-  const [playing, setPlaying] = useState(false);
+  const [playing, setPlaying] = useState(false); // listening, or reconnecting to listen
   const [message, setMessage] = useState("");
   const [volume, setVolume] = useState(() => Number(localStorage.getItem("wr-volume") ?? 0.9));
+  // Pressed play and not pause (or did so in this tab a few minutes ago, before a reload).
+  const want = useRef(Date.now() - Number(sessionStorage.getItem(LISTENING_KEY) || 0) < RESUME_AFTER_RELOAD_MS);
+  const retryTimer = useRef<number | undefined>(undefined);
+  const attempts = useRef(0);
+  const live = useRef({ onAir, resuming });
+  live.current = { onAir, resuming };
 
   if (!audio.current && typeof Audio !== "undefined") {
     audio.current = new Audio();
     audio.current.preload = "none";
   }
 
-  const stop = (msg = "") => {
+  const setWant = (on: boolean) => {
+    want.current = on;
+    if (on) sessionStorage.setItem(LISTENING_KEY, String(Date.now()));
+    else sessionStorage.removeItem(LISTENING_KEY);
+  };
+
+  const release = () => {
+    window.clearTimeout(retryTimer.current);
     const a = audio.current;
-    if (a) {
+    if (a && a.getAttribute("src")) {
       a.pause();
       a.removeAttribute("src");
       a.load();
     }
+  };
+
+  const stop = (msg = "") => {
+    setWant(false);
+    release();
     setPlaying(false);
     setMessage(msg);
+  };
+
+  const connect = async () => {
+    window.clearTimeout(retryTimer.current);
+    const a = audio.current!;
+    a.src = `${STREAM_PATH}?t=${Date.now()}`;
+    try {
+      await a.play();
+      setPlaying(true);
+    } catch (e) {
+      const name = (e as DOMException)?.name;
+      if (name === "AbortError" || !want.current) return; // replaced by a newer connect or a stop
+      if (name === "NotAllowedError") {
+        // The browser wants a tap before playing sound (e.g. after a page reload).
+        stop("Нажмите «плей», чтобы продолжить слушать эфир.");
+        return;
+      }
+      reconnect();
+    }
+  };
+
+  /** The stream dropped: try again with a growing pause while the show is on air. */
+  const reconnect = () => {
+    if (!want.current) return;
+    release();
+    setPlaying(true);
+    if (!live.current.onAir) {
+      setMessage("Эфир прервался. Подключимся снова, как только он вернётся…");
+      return; // the onAir effect below reconnects when the show is back
+    }
+    attempts.current += 1;
+    setMessage("Связь прервалась. Переподключаемся…");
+    retryTimer.current = window.setTimeout(connect, Math.min(1000 * 2 ** (attempts.current - 1), 10000));
   };
 
   useEffect(() => {
@@ -201,37 +262,69 @@ function usePlayer(onAir: boolean) {
 
   useEffect(() => {
     const a = audio.current!;
-    const onError = () => a.getAttribute("src") && stop("Связь прервалась. Нажмите «плей», чтобы подключиться снова.");
+    const lost = () => a.getAttribute("src") && reconnect();
     const onWaiting = () => setMessage("Буферизация…");
-    const onPlaying = () => setMessage("");
-    a.addEventListener("error", onError);
+    const onPlaying = () => {
+      attempts.current = 0;
+      setMessage("");
+    };
+    // A stream can also just stop moving without an error: reconnect if it stalls.
+    let lastTime = -1;
+    let stuckSince = 0;
+    const stallTimer = window.setInterval(() => {
+      if (!want.current || !a.getAttribute("src") || a.paused) {
+        stuckSince = 0;
+        return;
+      }
+      if (a.currentTime !== lastTime) {
+        lastTime = a.currentTime;
+        stuckSince = 0;
+        sessionStorage.setItem(LISTENING_KEY, String(Date.now()));
+      } else if (!stuckSince) {
+        stuckSince = Date.now();
+      } else if (Date.now() - stuckSince > 12000) {
+        stuckSince = 0;
+        reconnect();
+      }
+    }, 2000);
+    a.addEventListener("error", lost);
+    a.addEventListener("ended", lost);
     a.addEventListener("waiting", onWaiting);
     a.addEventListener("playing", onPlaying);
     return () => {
-      a.removeEventListener("error", onError);
+      window.clearInterval(stallTimer);
+      a.removeEventListener("error", lost);
+      a.removeEventListener("ended", lost);
       a.removeEventListener("waiting", onWaiting);
       a.removeEventListener("playing", onPlaying);
     };
   }, []);
 
-  // The show ended while listening.
+  // The show went off air or came back.
   useEffect(() => {
-    if (!onAir && playing) stop("Эфир закончился. До встречи!");
-  }, [onAir]);
+    if (onAir) {
+      if (want.current && !audio.current?.getAttribute("src")) {
+        attempts.current = 0;
+        setPlaying(true);
+        setMessage("Подключаемся…");
+        connect();
+      }
+    } else if (want.current && resuming) {
+      release(); // a server restart: keep the listener's place and rejoin when it is back
+      setMessage("Небольшая техническая пауза. Эфир сейчас вернётся…");
+    } else if (want.current && playing) {
+      stop("Эфир закончился. До встречи!");
+    }
+  }, [onAir, resuming]);
 
   const toggle = async () => {
-    const a = audio.current!;
     if (playing) return stop();
     if (!onAir) return;
+    setWant(true);
+    attempts.current = 0;
+    setPlaying(true);
     setMessage("Подключаемся…");
-    a.src = `${STREAM_PATH}?t=${Date.now()}`;
-    try {
-      await a.play();
-      setPlaying(true);
-      setMessage("");
-    } catch {
-      stop("Не удалось начать воспроизведение. Нажмите ещё раз.");
-    }
+    await connect();
   };
 
   return { playing, message, volume, setVolume, toggle };
@@ -434,6 +527,26 @@ function NextShow({ data, now }: { data: NowPayload; now: number }) {
         ) : (
           <h1 className="r-title">Эфиры пока не запланированы</h1>
         )}
+      </div>
+    </section>
+  );
+}
+
+/** A show that was live is coming back after a server restart. */
+function BackSoon({ player }: { player: Player }) {
+  return (
+    <section className="r-hero">
+      <div className="r-cover r-cover-logo"><img src="/logo.png" alt="" /></div>
+      <div>
+        <div className="r-eyebrow"><span className="r-live">Эфир возвращается</span></div>
+        <h1 className="r-title">Небольшая техническая пауза</h1>
+        <p className="r-artist">
+          Эфир вернётся через минуту-другую.{" "}
+          {player.playing ? "Звук включится сам, ничего нажимать не нужно." : "Страница обновится сама."}
+        </p>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, color: "var(--muted)", marginTop: 18 }}>
+          <Loader size="sm" type="bars" color="#01d5eb" /> Подключаемся к эфиру…
+        </div>
       </div>
     </section>
   );

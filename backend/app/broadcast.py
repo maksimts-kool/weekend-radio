@@ -185,7 +185,7 @@ class Broadcaster:
             await self._finish(completed=True)
             return
         expected_end = self.show_started + float(self.timeline["total"])
-        if self.index < len(items) - 1 and now < expected_end - 20 and now - self._last_queue_check > 9:
+        if self.index < len(items) - 1 and now < expected_end - 20 and now - self._last_queue_check > 5:
             self._last_queue_check = now
             await self._recover_if_lost(now)
             return
