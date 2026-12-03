@@ -243,6 +243,8 @@ export interface AdminState {
   upcoming: { id: string; day: DayName; start: string; duration_min: number }[];
   timezone: string;
   server_time: number;
+  /** Signed in through the auth proxy (Authentik): no password, log out there. */
+  proxy_user: string | null;
   telegram: TelegramConfig;
   integrations: {
     youtube_api: boolean;
@@ -270,7 +272,13 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
     headers: hasBody ? { "Content-Type": "application/json" } : undefined,
     body: hasBody ? JSON.stringify(opts.body) : undefined,
     credentials: "same-origin",
+    // Our API never redirects; a redirect means the auth proxy wants a fresh sign-in.
+    redirect: "manual",
   });
+  if (res.type === "opaqueredirect") {
+    window.location.reload(); // the page load goes through the proxy's sign-in
+    throw new AuthError("Signed out");
+  }
   if (res.status === 401 && !path.endsWith("/login")) throw new AuthError("Login required");
   const isJson = (res.headers.get("content-type") ?? "").includes("json");
   const data: unknown = isJson ? await res.json() : await res.blob();

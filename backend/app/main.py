@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSock
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import config, db, logbuf, net, recommend, rotation, telegram, tts, youtube
+from . import auth, config, db, logbuf, net, recommend, rotation, telegram, tts, youtube
 from .liquidsoap import liquidsoap
 from .schedule import DAY_NAMES, occurrences
 from .station import Station, resume_point
@@ -68,7 +68,7 @@ async def body(request: Request) -> dict:
 
 
 def require_admin(request: Request) -> None:
-    if not request.session.get("admin"):
+    if not auth.is_admin(request.session, request.headers):
         raise HTTPException(status_code=401, detail="Login required")
 
 
@@ -153,7 +153,7 @@ async def logout(request: Request) -> dict:
 
 
 @app.get("/api/admin/state", dependencies=[Depends(require_admin)])
-async def admin_state() -> dict:
+async def admin_state(request: Request) -> dict:
     now = station.now()
     schedule = await station.schedule_list()
     library = await db.get_library()
@@ -189,6 +189,7 @@ async def admin_state() -> dict:
         ][:6],
         "timezone": config.TZ_NAME,
         "server_time": time.time(),
+        "proxy_user": auth.proxy_user(request.headers) or None,
         "telegram": telegram.public_config(await telegram.get_config()),
         "integrations": {
             "youtube_api": bool(config.YOUTUBE_API_KEY),

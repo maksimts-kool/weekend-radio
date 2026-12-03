@@ -159,10 +159,17 @@ function Admin() {
                 leftSection={<IconExternalLink size={14} />}>
                 Open radio page
               </Button>
-              <Button variant="subtle" color="gray" size="xs" leftSection={<IconLogout size={14} />}
-                onClick={() => api("/api/admin/logout", { body: {} }).then(() => setNeedLogin(true))}>
-                Log out
-              </Button>
+              {state.proxy_user ? (
+                <Button component="a" href="/outpost.goauthentik.io/sign_out" variant="subtle" color="gray"
+                  size="xs" leftSection={<IconLogout size={14} />} title={`Signed in as ${state.proxy_user}`}>
+                  Log out {state.proxy_user}
+                </Button>
+              ) : (
+                <Button variant="subtle" color="gray" size="xs" leftSection={<IconLogout size={14} />}
+                  onClick={() => api("/api/admin/logout", { body: {} }).then(() => setNeedLogin(true))}>
+                  Log out
+                </Button>
+              )}
             </Stack>
           </AppShell.Section>
         </AppShell.Navbar>

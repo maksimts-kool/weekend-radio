@@ -2,7 +2,9 @@
 # (replaces the existing `radio.{$DOMAIN}` block).
 #
 # Listeners stay public: the page, /stream, /ws and /api/now need no login.
-# The control panel (/admin) and its API (/api/admin/*) sit behind Authentik.
+# The control panel (/admin) and its API (/api/admin/*) sit behind Authentik, and the API trusts
+# Authentik's X-Authentik-Username instead of asking for the admin password. So every copy sent
+# by a client is dropped first; only forward_auth puts it back.
 #
 # One-time Authentik setup (creates the proxy provider + application, attaches the outpost):
 #   sudo /opt/docker/scripts/authentik-forward-auth.sh weekend-radio "Weekend Radio" https://radio.<DOMAIN>
@@ -12,6 +14,7 @@
 radio.{$DOMAIN} {
 	import logging
 	route {
+		request_header -X-Authentik-*
 		reverse_proxy /outpost.goauthentik.io/* authentik-server:9000
 
 		@admin path /admin /admin/* /api/admin/*

@@ -33,6 +33,11 @@ YTDLP_PROXY = env("YTDLP_PROXY")  # optional, e.g. http://user:pass@host:port or
 YTDLP_POT_URL = env("YTDLP_POT_URL")  # PO-token provider (bgutil), e.g. http://pot:4416
 PLAYLIST_SEED = CONFIG_DIR / "playlists.json"  # optional, imported into an empty library
 
+# --- admin login -------------------------------------------------------------------------
+# Behind an auth proxy (Authentik), the header naming the signed-in user, e.g. X-Authentik-Username.
+# Requests carrying it skip the admin password. Leave empty when nothing strips spoofed copies of it.
+AUTH_PROXY_HEADER = env("AUTH_PROXY_HEADER")
+
 # --- time ------------------------------------------------------------------------------
 TZ_NAME = env("TZ", "Europe/Tallinn")
 TZ = ZoneInfo(TZ_NAME)

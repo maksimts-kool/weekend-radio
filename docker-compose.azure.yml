@@ -14,11 +14,16 @@
 name: weekend-radio
 
 services:
+  api:
+    environment:
+      # Authentik signs people in: its user header replaces the admin password (port 80 only).
+      AUTH_PROXY_HEADER: X-Authentik-Username
+
   web:
-    # Caddy reaches it over the shared `proxy` network. The host port is for debugging only
-    # and stays on localhost, so nobody can get around Caddy + Authentik (HTTP_PORT is ignored).
+    # Caddy reaches port 80 over the shared `proxy` network. The host port goes to 8081, where
+    # nginx drops the Authentik header: localhost keeps the admin password (HTTP_PORT is ignored).
     ports: !override
-      - "127.0.0.1:8090:80"
+      - "127.0.0.1:8090:8081"
     networks:
       default:
       proxy:
