@@ -102,6 +102,7 @@ export interface Settings {
   voice: string;
   voice_cyrillic: string;
   music_bed: boolean;
+  bed_style: "lounge" | "deep" | "ambient";
   jingle_every: number;
   jingle_music: "songs" | "generated";
   jingles: string;

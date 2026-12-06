@@ -37,15 +37,26 @@ export function SettingsPane() {
   const known = state.voices.some((v) => v.id === form.voice);
   const [customVoice, setCustomVoice] = useState(!known);
   useEffect(() => { if (!known) setCustomVoice(true); }, [known]);
-  const [voiceText, setVoiceText] = useState(`Добрый вечер! Вы слушаете ${state.settings.station_spoken || state.settings.station_name}.`);
+  const [voiceText, setVoiceText] = useState(
+    `Добрый вечер! Вы слушаете ${state.settings.station_spoken || state.settings.station_name}. Сегодня пятница, и впереди два часа отличной музыки.`,
+  );
   const [voiceBusy, setVoiceBusy] = useState(false);
+  const [jingleBusy, setJingleBusy] = useState(false);
   const audio = useRef<HTMLAudioElement>(null);
 
   const testVoice = async () => {
     setVoiceBusy(true);
     try {
       const blob = await api<Blob>("/api/admin/tts/preview", {
-        body: { text: voiceText, voice: form.voice, tts_engine: form.tts_engine },
+        body: {
+          kind: "announcement",
+          text: voiceText,
+          voice: form.voice,
+          voice_cyrillic: form.voice_cyrillic,
+          tts_engine: form.tts_engine,
+          music_bed: form.music_bed,
+          bed_style: form.bed_style,
+        },
       });
       const a = audio.current!;
       a.src = URL.createObjectURL(blob);
@@ -54,6 +65,33 @@ export function SettingsPane() {
       toast(e instanceof Error ? e.message : String(e), "error");
     } finally {
       setVoiceBusy(false);
+    }
+  };
+
+  const testJingle = async () => {
+    setJingleBusy(true);
+    try {
+      const station = form.station_spoken || form.station_name;
+      const lines = form.jingles.split("\n").map((s) => s.trim()).filter((s) => s && !s.startsWith("#"));
+      const raw = lines[Math.floor(Math.random() * Math.max(lines.length, 1))] ?? `{station}!`;
+      const text = raw.replaceAll("{station}", station);
+      const blob = await api<Blob>("/api/admin/tts/preview", {
+        body: {
+          kind: "jingle",
+          text,
+          voice: form.voice,
+          voice_cyrillic: form.voice_cyrillic,
+          tts_engine: form.tts_engine,
+          jingle_music: form.jingle_music,
+        },
+      });
+      const a = audio.current!;
+      a.src = URL.createObjectURL(blob);
+      await a.play();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setJingleBusy(false);
     }
   };
 
@@ -113,10 +151,10 @@ export function SettingsPane() {
                 value={form.voice_cyrillic} onChange={(v) => v && set("voice_cyrillic", v)}
                 data={state.cyrillic_voices.map((v) => ({ value: v.id, label: v.label }))} />
             )}
-            <Textarea label="Try the voice" autosize minRows={2} value={voiceText}
+            <Textarea label="Try the announcer (with radio voice & bed)" autosize minRows={2} value={voiceText}
               onChange={(e) => setVoiceText(e.currentTarget.value)} />
             <Button variant="default" w="fit-content" onClick={testVoice} loading={voiceBusy}
-              leftSection={<IconPlayerPlay size={16} />}>Play sample</Button>
+              leftSection={<IconPlayerPlay size={16} />}>Preview announcement</Button>
             <audio ref={audio} hidden />
           </Stack>
         </Card>
@@ -160,8 +198,16 @@ export function SettingsPane() {
         <Title order={4} mb="sm">Radio sound</Title>
         <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg">
           <Stack gap="sm">
-            <Checkbox label="Music bed under announcements" description="Ducks under the voice"
+            <Checkbox label="Music bed under announcements" description="Smoothly ducks under the announcer's voice"
               checked={form.music_bed} onChange={(e) => set("music_bed", e.currentTarget.checked)} />
+            <Select label="Music bed style" allowDeselect={false} disabled={!form.music_bed}
+              value={form.bed_style ?? "lounge"}
+              onChange={(v) => v && set("bed_style", v as Settings["bed_style"])}
+              data={[
+                { value: "lounge", label: "Sunset lounge (warm Rhodes & soft groove)" },
+                { value: "deep", label: "Midnight deep (warm synth & bass pulse)" },
+                { value: "ambient", label: "Warm ambient (velvet pad, no drums)" },
+              ]} />
             <Select label="Jingle music" allowDeselect={false} value={form.jingle_music}
               onChange={(v) => v && set("jingle_music", v as Settings["jingle_music"])}
               data={[
@@ -180,9 +226,15 @@ export function SettingsPane() {
           <Stack gap="xs">
             <Textarea label="Jingle texts" description="One per line; {station} = the spoken name"
               autosize minRows={6} value={form.jingles} onChange={(e) => set("jingles", e.currentTarget.value)} />
-            <Button size="xs" variant="subtle" w="fit-content" onClick={() => set("jingles", state.defaults.jingles)}>
-              Reset jingle texts
-            </Button>
+            <Group gap="xs">
+              <Button size="xs" variant="default" onClick={testJingle} loading={jingleBusy}
+                leftSection={<IconPlayerPlay size={14} />}>
+                Preview jingle
+              </Button>
+              <Button size="xs" variant="subtle" onClick={() => set("jingles", state.defaults.jingles)}>
+                Reset jingle texts
+              </Button>
+            </Group>
           </Stack>
         </SimpleGrid>
       </Card>

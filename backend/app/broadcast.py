@@ -83,6 +83,18 @@ class Broadcaster:
         uris = []
         for i in range(start_i, len(items)):
             it = items[i]
+            nxt = items[i + 1] if i + 1 < len(items) else None
+            is_ann = it["type"] == "announcement"
+            is_jingle = it.get("kind") == "jingle"
+            # Announcements and jingles already have shaped fade-ins/outs; tailor crossfade overlap
+            # so songs never bleed over the host's first or last words.
+            cross_dur = None
+            if is_jingle:
+                cross_dur = "1.1"
+            elif is_ann:
+                cross_dur = "1.8"
+            elif nxt and nxt["type"] == "announcement":
+                cross_dur = "0.9" if nxt.get("kind") == "jingle" else "1.8"
             uris.append(self.ls.request_uri(
                 str(config.DATA_DIR / it["file"]),
                 {
@@ -91,6 +103,9 @@ class Broadcaster:
                     "title": it["title"],
                     "artist": it["artist"],
                     "liq_cue_in": f"{seek:.2f}" if (i == start_i and seek > 1) else None,
+                    "liq_fade_in": "0.0" if is_ann else None,
+                    "liq_fade_out": "0.0" if is_ann else None,
+                    "liq_cross_duration": cross_dur,
                 },
             ))
         await self.ls.flush_and_skip()

@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSock
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, config, db, favorites, logbuf, net, recommend, rotation, telegram, tts, youtube
+from . import auth, config, db, favorites, logbuf, net, recommend, rotation, sound, telegram, tts, youtube
 from .liquidsoap import liquidsoap
 from .schedule import DAY_NAMES, occurrences
 from .station import Station, resume_point
@@ -301,6 +301,10 @@ async def put_settings(request: Request) -> dict:
         patch["favorites_order"] = "top" if data["favorites_order"] == "top" else "countdown"
     if "jingle_music" in data:
         patch["jingle_music"] = "generated" if data["jingle_music"] == "generated" else "songs"
+    if "bed_style" in data:
+        if data["bed_style"] not in sound.BED_STYLES:
+            raise HTTPException(400, "Bed style must be lounge, deep or ambient")
+        patch["bed_style"] = data["bed_style"]
     if "station_name" in patch and not patch["station_name"]:
         raise HTTPException(400, "Station name cannot be empty")
     if "voice_cyrillic" in data:
@@ -628,12 +632,19 @@ async def telegram_test() -> dict:
 @app.post("/api/admin/tts/preview", dependencies=[Depends(require_admin)])
 async def tts_preview(request: Request) -> FileResponse:
     data = await body(request)
-    text = str(data.get("text") or "This is a test of the station voice.")[:600]
-    settings = {**await db.get_settings(), **{k: data[k] for k in ("voice", "tts_engine") if data.get(k)}}
+    kind = str(data.get("kind") or "announcement")
+    default_text = "Музыка выходного дня — Эс Би Эй Уикенд Радио!" if kind == "jingle" else "Добрый вечер! Вы слушаете Эс Би Эй Уикенд Радио."
+    text = str(data.get("text") or default_text)[:600]
+    settings = {**await db.get_settings(), **{k: data[k] for k in ("voice", "tts_engine", "bed_style", "jingle_music") if data.get(k)}}
     if "voice_cyrillic" in data:
         settings["voice_cyrillic"] = str(data["voice_cyrillic"])
-    path = await tts.preview_wav(text, settings)
-    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+    if "music_bed" in data:
+        settings["music_bed"] = bool(data["music_bed"])
+    if kind == "raw":
+        path = await tts.preview_wav(text, settings)
+        return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+    path = await tts.preview_audio(text, settings, kind="jingle" if kind == "jingle" else "announcement")
+    return FileResponse(path, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/admin/media", dependencies=[Depends(require_admin)])

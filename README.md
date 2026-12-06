@@ -60,9 +60,9 @@ Built locally from the voice, generated effects and your own songs, with no extr
 
 | Element | What it is |
 |---|---|
-| **Voice** | Piper TTS, Russian voice *Dmitri* (also Ruslan, Denis, Irina). It reads English song names with English pronunciation. |
-| **Announcements** | The voice runs through radio processing (EQ, compression, a little room) over an instrumental **music bed** (112 BPM, A minor) that ducks under the voice. |
-| **Jingles** | Station IDs ("Пятница, суббота, воскресенье — Эс-Би-Эй Уикенд Радио!") riding on the **hook of a song from that night's playlist** (a different song each time, found as the loudest stretch after the intro): the pre-chorus plays filtered under a riser (whoosh + snare roll), the chorus drops in with an impact and sub drop, the deeper, punchier voice (chorus effect, slap echo, trailing echo) sits on top while the song ducks, then the song swells back and fades. One opens every show, then one after every 4 songs (configurable). A fully generated backing is available in Settings. |
+| **Voice** | Piper TTS, Russian voice *Irina* by default (also *Ruslan*, *Denis*, *Dmitri*), with tuned VITS timing and speech normalization. Reads English song names with English pronunciation. |
+| **Announcements** | The voice runs through an FM broadcast chain (chest warmth, anti-mud EQ, presence, soft leveling, subtle stereo studio reflection) over a selectable instrumental **music bed** (*Sunset lounge* Rhodes groove, *Midnight deep* synth pulse, or drumless *Warm ambient* pad) with 140 ms lookahead ducking and two-pass linear EBU R128 loudness mastering. |
+| **Jingles** | Station IDs ("Пятница, суббота, воскресенье — Эс Би Эй Уикенд Радио!") riding on the **hook of a song from that night's playlist**: the pre-chorus builds under a silky air-riser, the chorus drops in on a deep sub impact, and **multiband vocal-pocket ducking** carves out the song's lead vocals while keeping its bass and drums grooving underneath the wide, punchy announcer voice and stereo ping-pong delay throw. One opens every show, then one after every 4 songs (configurable). A fully generated backing is available in Settings. |
 
 Scripts, jingle texts, how the announcer pronounces the station name, the voice, the bed
 and the jingle frequency are all editable on **Settings** in the control panel.

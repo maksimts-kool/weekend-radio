@@ -8,6 +8,10 @@ from datetime import datetime
 
 # Radio hosts don't read out "(feat. …)", "(Original Mix)", "[Official Video]" and the like.
 _SPEECH_NOISE = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]")
+_TRAILING_TAG = re.compile(
+    r"\s+(?:(?:feat|ft)\.?\s+.*|[-–|]\s*(?:official\s+(?:music\s+)?(?:video|audio|lyric\s+video)|remaster(?:ed)?(?:\s+\d{4})?|radio\s+edit|original\s+mix))$"
+    , re.IGNORECASE,
+)
 _SPACES = re.compile(r"\s+")
 
 WEEKDAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
@@ -26,8 +30,10 @@ def plural(n: int, forms: tuple[str, str, str]) -> str:
 
 
 def clean_title(title: str) -> str:
-    """Title as an announcer would say it: without anything in brackets."""
-    return _SPACES.sub(" ", _SPEECH_NOISE.sub("", title or "")).strip(" -–|") or (title or "")
+    """Title as an announcer would say it: without anything in brackets or video suffixes."""
+    cleaned = _SPACES.sub(" ", _SPEECH_NOISE.sub("", title or "")).strip(" -–|")
+    cleaned = _TRAILING_TAG.sub("", cleaned).strip(" -–|")
+    return cleaned or (title or "")
 
 
 def duration_words(minutes: float) -> str:

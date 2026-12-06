@@ -21,55 +21,58 @@ log = logging.getLogger("radio.db")
 # Names are kept in the nominative ("{first_artist} — «{first_title}»") so any artist fits.
 DEFAULT_TEMPLATES = {
     "intro": (
-        "{greeting}! Вы слушаете {station}. Сегодня {weekday}, и впереди {duration} музыки "
-        "из плейлиста «{playlist}»{plus_related}{plus_favorites}. Начинаем: {first_artist} — «{first_title}».\n"
-        "Привет! Это {station}, и вы как раз вовремя: впереди {duration} музыки из плейлиста "
-        "«{playlist}»{plus_related}{plus_favorites}. Первым звучит трек «{first_title}», исполнитель — {first_artist}."
+        "{greeting}! Вы слушаете {station}. Сегодня {weekday}, и впереди {duration} отличной музыки "
+        "из плейлиста «{playlist}»{plus_related}{plus_favorites}. Открывает эфир: {first_artist} — «{first_title}».\n"
+        "{greeting}! В эфире {station} — устраивайтесь поудобнее! Впереди {duration} музыки из плейлиста "
+        "«{playlist}»{plus_related}{plus_favorites}. Начинаем: {first_artist} — «{first_title}».\n"
+        "Привет! Это {station}, и вы как раз вовремя: впереди {duration} любимой музыки из плейлиста "
+        "«{playlist}»{plus_related}{plus_favorites}. Первым звучит: {first_artist} — «{first_title}»."
     ),
     "playlist": (
-        "Вы слушаете {station}. Возвращаемся к плейлисту «{playlist}». В эфире: {first_artist} — «{first_title}».\n"
-        "Снова плейлист «{playlist}». Дальше — трек «{first_title}», исполнитель — {first_artist}."
+        "Вы слушаете {station}. Возвращаемся к плейлисту «{playlist}»! В эфире: {first_artist} — «{first_title}».\n"
+        "Снова основной плейлист «{playlist}» на {station}. Продолжаем: {first_artist} — «{first_title}»."
     ),
     "related": (
-        "А теперь немного открытий: похожая музыка для тех, кому нравятся {seeds}. "
-        "Начинаем: {first_artist} — «{first_title}».\n"
-        "Вы на волне {station}. Дальше — похожие треки, подобранные под {seeds}. "
-        "Первый из них — «{first_title}», исполнитель — {first_artist}."
+        "А теперь немного музыкальных открытий: треки на одной волне с {seeds}. "
+        "Слушаем: {first_artist} — «{first_title}».\n"
+        "Вы на волне {station}. Дальше — похожая музыка для тех, кому близки {seeds}. "
+        "Открывает подборку: {first_artist} — «{first_title}»."
     ),
     "break": (
-        "Вы слушаете {station}. Продолжаем плейлист «{playlist}». В эфире: {first_artist} — «{first_title}».\n"
-        "Это {station}. Дальше в программе — трек «{first_title}», исполнитель — {first_artist}."
+        "Вы слушаете {station}. Продолжаем плейлист «{playlist}» — в эфире: {first_artist} — «{first_title}».\n"
+        "Это {station}, оставайтесь с нами! Дальше звучит: {first_artist} — «{first_title}»."
     ),
     "favorites": (
-        "А теперь — самое любимое! Треки, которые вы чаще всего отмечали сердечком на сайте {station}. "
-        "Начинаем: {first_artist} — «{first_title}».\n"
-        "Время для ваших хитов: дальше — самые любимые треки наших слушателей, по вашим лайкам. "
-        "Первым звучит «{first_title}», исполнитель — {first_artist}."
+        "А теперь — выбор слушателей! Самые любимые треки по вашим отметкам на сайте {station}. "
+        "Открывает рубрику: {first_artist} — «{first_title}».\n"
+        "Время ваших фаворитов на {station}: звучат треки, которые набрали больше всего сердечек. "
+        "Начинаем: {first_artist} — «{first_title}»."
     ),
     "outro": (
-        "На этом наш эфир подходит к концу. Спасибо, что провели {this_daypart} с {station}! "
-        "{next_show_line} До встречи!\n"
-        "Это был {station}. Спасибо, что были с нами. {next_show_line} Всего доброго!"
+        "На этом наш эфир подходит к концу. Спасибо, что провели {this_daypart} вместе с {station}! "
+        "{next_show_line} Хорошего настроения и до встречи!\n"
+        "Спасибо, что были на волне {station}! {next_show_line} До скорой встречи в эфире!"
     ),
 }
 
 # Short station IDs played between songs, voiced with "jingle" processing.
 DEFAULT_JINGLES = (
     "{station}!\n"
-    "Музыка выходного дня. {station}!\n"
+    "Музыка выходного дня — {station}!\n"
     "Пятница, суббота, воскресенье — {station}!\n"
-    "Только лучшая музыка. {station}!\n"
+    "На одной волне с вами — {station}!\n"
     "Вы слушаете {station}!"
 )
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "station_name": "SBA Weekend Radio",
-    "station_spoken": "Эс-Би-Эй Уикенд Радио",  # how the announcer pronounces it
+    "station_spoken": "Эс Би Эй Уикенд Радио",  # how the announcer pronounces it
     "tagline": "Пятница, суббота и воскресенье. Два часа музыки, которую мы любим.",
     "tts_engine": "piper",  # piper | espeak
-    "voice": "ru_RU-dmitri-medium",
-    "voice_cyrillic": "ru_RU-dmitri-medium",  # only used when the main voice is not Russian
+    "voice": "ru_RU-irina-medium",
+    "voice_cyrillic": "ru_RU-irina-medium",  # only used when the main voice is not Russian
     "music_bed": True,  # instrumental under announcements, ducked under the voice
+    "bed_style": "lounge",  # lounge | deep | ambient
     "jingle_every": 4,  # a station ID after every N songs (0 = off)
     "jingle_music": "songs",  # songs = ride on hooks of tonight's songs; generated = synth backing
     "jingles": DEFAULT_JINGLES,
@@ -189,7 +192,37 @@ async def open_pool() -> None:
     await pool.open(wait=True, timeout=60)
     async with pool.connection() as conn:
         await conn.execute(SCHEMA)
+    await _migrate_audio_defaults()
     log.info("Database ready")
+
+
+async def _migrate_audio_defaults() -> None:
+    """One-time upgrade from the old default voice (dmitri) and stiff 'исполнитель —' scripts."""
+    if await kv_get("audio_v2_migrated"):
+        return
+    stored = await kv_get("settings")
+    if isinstance(stored, dict):
+        changed = False
+        if stored.get("voice") == "ru_RU-dmitri-medium":
+            stored["voice"] = DEFAULT_SETTINGS["voice"]
+            changed = True
+        if stored.get("voice_cyrillic") == "ru_RU-dmitri-medium":
+            stored["voice_cyrillic"] = DEFAULT_SETTINGS["voice_cyrillic"]
+            changed = True
+        if stored.get("station_spoken") == "Эс-Би-Эй Уикенд Радио":
+            stored["station_spoken"] = DEFAULT_SETTINGS["station_spoken"]
+            changed = True
+        tpls = stored.get("templates")
+        if isinstance(tpls, dict):
+            for k, old_marker in (("intro", "исполнитель —"), ("playlist", "исполнитель —"),
+                                  ("related", "исполнитель —"), ("break", "исполнитель —"),
+                                  ("favorites", "исполнитель —"), ("outro", "Это был {station}")):
+                if old_marker in str(tpls.get(k, "")):
+                    tpls[k] = DEFAULT_TEMPLATES[k]
+                    changed = True
+        if changed:
+            await kv_set("settings", stored)
+    await kv_set("audio_v2_migrated", True)
 
 
 async def close_pool() -> None:
