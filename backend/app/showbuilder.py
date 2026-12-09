@@ -177,6 +177,10 @@ async def build_show(
         pl = await youtube.fetch_playlist(choice["url"])
     except youtube.PlaylistError as exc:
         raise BuildError(str(exc)) from exc
+    if choice["period"]:
+        await db.refresh_library_metadata(choice["period"], pl)
+    else:
+        await db.refresh_fixed_playlist_name(show["day"], pl["id"], pl["name"])
     if not pl["tracks"]:
         raise BuildError(f"Playlist '{pl['name']}' has no playable tracks.")
     await db.update_show(show_id, playlist_id=pl["id"], playlist_name=pl["name"])
@@ -226,6 +230,7 @@ async def build_show(
             log.warning("Show %s: additional playlist '%s' failed: %s", show_id, ep_label, exc)
             warnings.append(f"Additional playlist '{ep_label}' skipped: {exc}")
             continue
+        await db.refresh_extra_playlist_metadata(ep_pl)
         ep_name = ep_pl["name"]
         extra_all_ids |= {t["video_id"] for t in ep_pl["tracks"]}
         extra_all_keys |= {planner.norm_key(t) for t in ep_pl["tracks"]}

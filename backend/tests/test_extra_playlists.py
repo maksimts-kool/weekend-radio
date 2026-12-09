@@ -63,8 +63,19 @@ def test_build_show_mixes_additional_playlists_evenly(monkeypatch):
     async def fake_render_jingle(text, settings, seed=1, music=None):
         return config.TTS_DIR / "jingle.opus", 5.0
 
+    refreshed_fixed: list[tuple[str, str, str]] = []
+    refreshed_extras: list[dict] = []
+
+    async def fake_refresh_fixed(day: str, playlist_id: str, name: str):
+        refreshed_fixed.append((day, playlist_id, name))
+
+    async def fake_refresh_extra(pl: dict):
+        refreshed_extras.append(pl)
+
     monkeypatch.setattr(showbuilder.youtube, "fetch_playlist", fake_fetch)
     monkeypatch.setattr(showbuilder.db, "update_show", fake_update_show)
+    monkeypatch.setattr(showbuilder.db, "refresh_fixed_playlist_name", fake_refresh_fixed)
+    monkeypatch.setattr(showbuilder.db, "refresh_extra_playlist_metadata", fake_refresh_extra)
     monkeypatch.setattr(showbuilder.db, "last_played", fake_last_played)
     monkeypatch.setattr(showbuilder, "ensure_track", fake_ensure_track)
     monkeypatch.setattr(showbuilder.tts, "render_announcement", fake_render_announcement)
@@ -126,6 +137,8 @@ def test_build_show_mixes_additional_playlists_evenly(monkeypatch):
     assert extra_tracks and all(it["playlist_name"] == "Bonus Vibes" for it in extra_tracks)
     ann_texts = [it["text"] for it in tl["items"] if it["type"] == "announcement"]
     assert any("Bonus Vibes" in t for t in ann_texts)
+    assert refreshed_fixed == [("friday", main_pl["id"], "Main Nov-Dec")]
+    assert [p["id"] for p in refreshed_extras] == [extra_pl["id"]]
 
 
 def test_admin_api_inspect_and_save_extra_playlists(monkeypatch):
@@ -281,5 +294,165 @@ def test_playlist_centric_extra_endpoints_and_day_projection(monkeypatch):
     r = client.delete("/api/admin/extra-playlists/PLQ7MgQYf2vq0")
     assert r.status_code == 200 and r.json()["extra_playlists"] == []
     assert kv_store["days"]["friday"]["extra_playlists"] == []
+
+
+def test_build_show_refreshes_library_and_extra_metadata(monkeypatch):
+    main_pl = _make_playlist("PLrot00000001", "Nov–Dec Updated", 35, dur=210.0, prefix="rot")
+    extra_pl = _make_playlist("PLext00000001", "Extra Renamed", 15, dur=180.0, prefix="ext")
+
+    kv_store: dict = {
+        "days": {
+            **{k: dict(v) for k, v in db.DEFAULT_DAYS.items()},
+            "friday": {
+                **db.DEFAULT_DAY,
+                "source": "rotation",
+                "rotation_offset": 0,
+                "favorites_min": 0,
+                "extra_playlists": [
+                    {
+                        "url": f"https://music.youtube.com/playlist?list={extra_pl['id']}",
+                        "playlist_id": extra_pl["id"],
+                        "name": "Extra Old Name",
+                        "thumbnail": "",
+                        "track_count": 5,
+                        "duration": 900,
+                        "share_pct": 20,
+                    }
+                ],
+            },
+        },
+        "extra_playlists": [
+            {
+                "playlist_id": extra_pl["id"],
+                "url": f"https://music.youtube.com/playlist?list={extra_pl['id']}",
+                "name": "Extra Old Name",
+                "thumbnail": "",
+                "track_count": 5,
+                "duration": 900,
+                "days": {
+                    "friday": {"enabled": True, "share_pct": 20},
+                    "saturday": {"enabled": False, "share_pct": 20},
+                    "sunday": {"enabled": True, "share_pct": 15},
+                },
+            }
+        ],
+    }
+    sql_calls: list[tuple[str, tuple]] = []
+
+    async def fake_execute(sql: str, *args):
+        sql_calls.append((sql, args))
+
+    async def fake_kv_get(key: str, default=None):
+        return kv_store.get(key, default)
+
+    async def fake_kv_set(key: str, value):
+        kv_store[key] = value
+
+    async def fake_fetch(url_or_id: str):
+        pid = youtube.parse_playlist_id(url_or_id)
+        if pid == main_pl["id"]:
+            return main_pl
+        if pid == extra_pl["id"]:
+            return extra_pl
+        raise youtube.PlaylistError(f"Unknown {pid}")
+
+    async def fake_update_show(show_id, **fields):
+        return None
+
+    async def fake_last_played(video_ids):
+        return {}
+
+    async def fake_ensure_track(video_id):
+        return config.AUDIO_DIR / f"{video_id}.opus", 200.0
+
+    async def fake_render_announcement(text, settings):
+        return config.TTS_DIR / "ann.opus", 10.0
+
+    monkeypatch.setattr(db, "execute", fake_execute)
+    monkeypatch.setattr(db, "kv_get", fake_kv_get)
+    monkeypatch.setattr(db, "kv_set", fake_kv_set)
+    monkeypatch.setattr(showbuilder.youtube, "fetch_playlist", fake_fetch)
+    monkeypatch.setattr(showbuilder.db, "update_show", fake_update_show)
+    monkeypatch.setattr(showbuilder.db, "last_played", fake_last_played)
+    monkeypatch.setattr(showbuilder, "ensure_track", fake_ensure_track)
+    monkeypatch.setattr(showbuilder.tts, "render_announcement", fake_render_announcement)
+    monkeypatch.setattr(showbuilder.tts, "custom_jingles", lambda: [])
+
+    library = [
+        {
+            "period": "2026-11",
+            "url": f"https://music.youtube.com/playlist?list={main_pl['id']}",
+            "playlist_id": main_pl["id"],
+            "name": "Nov–Dec Old",
+            "thumbnail": "",
+            "track_count": 10,
+            "duration": 2000,
+        }
+    ]
+    show = {
+        "id": "2026-12-11-friday",
+        "day": "friday",
+        "scheduled_start": "2026-12-11T20:00:00+02:00",
+        "duration_min": 120,
+    }
+    settings = {
+        **db.DEFAULT_SETTINGS,
+        "jingle_every": 0,
+        "related_listenbrainz": False,
+        "related_deezer": False,
+        "related_youtube_mix": "off",
+    }
+
+    asyncio.run(
+        showbuilder.build_show(show, kv_store["days"]["friday"], settings, kv_store["days"], library, lambda *a: None)
+    )
+
+    # Library playlist metadata updated in PostgreSQL.
+    assert len(sql_calls) == 1
+    sql, args = sql_calls[0]
+    assert "UPDATE playlists" in sql
+    assert args == ("Nov–Dec Updated", main_pl["thumbnail"], 35, 7350, "2026-11", main_pl["id"])
+
+    # Additional playlist metadata updated in both extra_playlists and projected day configs.
+    saved_extra = kv_store["extra_playlists"][0]
+    assert saved_extra["name"] == "Extra Renamed"
+    assert saved_extra["thumbnail"] == extra_pl["thumbnail"]
+    assert saved_extra["track_count"] == 15
+    assert saved_extra["duration"] == 2700
+    assert kv_store["days"]["friday"]["extra_playlists"][0]["name"] == "Extra Renamed"
+    assert kv_store["days"]["friday"]["extra_playlists"][0]["track_count"] == 15
+    assert kv_store["days"]["sunday"]["extra_playlists"][0]["name"] == "Extra Renamed"
+    assert kv_store["days"]["sunday"]["extra_playlists"][0]["share_pct"] == 15
+
+
+def test_refresh_fixed_playlist_name_only_updates_matching_url(monkeypatch):
+    kv_store = {
+        "days": {
+            **{k: dict(v) for k, v in db.DEFAULT_DAYS.items()},
+            "friday": {
+                **db.DEFAULT_DAY,
+                "source": "fixed",
+                "playlist_url": "https://music.youtube.com/playlist?list=PLfixed000001",
+                "playlist_name": "Old Fixed",
+            },
+        }
+    }
+
+    async def fake_kv_get(key: str, default=None):
+        return kv_store.get(key, default)
+
+    async def fake_kv_set(key: str, value):
+        kv_store[key] = value
+
+    monkeypatch.setattr(db, "kv_get", fake_kv_get)
+    monkeypatch.setattr(db, "kv_set", fake_kv_set)
+
+    # Mismatched playlist_id does not overwrite.
+    asyncio.run(db.refresh_fixed_playlist_name("friday", "PLother000009", "Wrong Name"))
+    assert kv_store["days"]["friday"]["playlist_name"] == "Old Fixed"
+
+    # Matching playlist_id updates stored name.
+    asyncio.run(db.refresh_fixed_playlist_name("friday", "PLfixed000001", "New Fixed"))
+    assert kv_store["days"]["friday"]["playlist_name"] == "New Fixed"
 
 

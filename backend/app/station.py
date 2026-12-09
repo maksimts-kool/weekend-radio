@@ -478,6 +478,7 @@ class Station:
             timeline = await build_show(show, days[show["day"]], await db.get_settings(), days,
                                         await db.get_library(), self._progress_cb(sid))
             await db.update_show(sid, status="ready", timeline=timeline)
+            await self.publish()
         except asyncio.CancelledError:
             await db.update_show(sid, status="planned")
             raise

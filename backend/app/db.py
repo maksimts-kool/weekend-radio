@@ -385,6 +385,45 @@ async def save_extra_playlists(items: list[dict[str, Any]]) -> list[dict[str, An
     return normalized
 
 
+async def refresh_extra_playlist_metadata(pl: dict) -> None:
+    """Update stored metadata for an additional playlist after fetching it from YouTube."""
+    pid = pl.get("id")
+    if not pid:
+        return
+    items = await get_extra_playlists()
+    idx = next((i for i, e in enumerate(items) if e["playlist_id"] == pid), None)
+    if idx is None:
+        return
+    cur = items[idx]
+    refreshed = {
+        **cur,
+        "url": f"https://music.youtube.com/playlist?list={pid}",
+        "name": pl.get("name", cur["name"]),
+        "thumbnail": pl.get("thumbnail", cur["thumbnail"]),
+        "track_count": len(pl.get("tracks") or []),
+        "duration": round(float(pl.get("duration") or 0)),
+    }
+    if refreshed == cur:
+        return
+    updated = [e if i != idx else refreshed for i, e in enumerate(items)]
+    await save_extra_playlists(updated)
+
+
+async def refresh_fixed_playlist_name(day: str, playlist_id: str, name: str) -> None:
+    """Update a day's stored fixed-playlist name if it still points to ``playlist_id``."""
+    if not playlist_id or not name:
+        return
+    days = await get_days()
+    cfg = days.get(day)
+    if not cfg or cfg.get("source") != "fixed" or cfg.get("playlist_name") == name:
+        return
+    url = (cfg.get("playlist_url") or "").strip()
+    if not url or playlist_id not in url:
+        return
+    days[day]["playlist_name"] = name
+    await kv_set("days", days)
+
+
 # ---------------------------------------------------------------- playlist library
 
 
@@ -402,6 +441,20 @@ async def save_library_entry(e: dict) -> None:
              duration = EXCLUDED.duration, checked_at = now()""",
         e["period"], e["url"], e["playlist_id"], e.get("name", ""), e.get("thumbnail", ""),
         int(e.get("track_count") or 0), int(e.get("duration") or 0),
+    )
+
+
+async def refresh_library_metadata(period: str, pl: dict) -> None:
+    """Update stored metadata for a library playlist after fetching it from YouTube."""
+    pid = pl.get("id")
+    if not period or not pid:
+        return
+    await execute(
+        """UPDATE playlists
+           SET name = %s, thumbnail = %s, track_count = %s, duration = %s, checked_at = now()
+           WHERE period = %s AND playlist_id = %s""",
+        pl.get("name", ""), pl.get("thumbnail", ""), len(pl.get("tracks") or []),
+        round(float(pl.get("duration") or 0)), period, pid,
     )
 
 
