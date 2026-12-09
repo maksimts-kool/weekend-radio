@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import time
@@ -13,7 +14,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from . import config, db, media, rotation, telegram
+from . import auth, config, db, media, rotation, telegram
 from .broadcast import Broadcaster, Hub
 from .liquidsoap import LiquidsoapError, liquidsoap
 from .schedule import DAY_NAMES, Occurrence, current_or_next, next_after, occurrences, show_id as make_show_id
@@ -90,7 +91,7 @@ class Station:
             except LiquidsoapError as exc:
                 log.warning("%s (will retry when a show starts)", exc)
 
-        self._tg_poller = asyncio.create_task(telegram.poll_updates(self.tg_like), name="telegram-poll")
+        self._tg_poller = asyncio.create_task(telegram.poll_updates(self.tg_like, self.tg_start), name="telegram-poll")
         s = self.scheduler
         s.add_job(self.sync, IntervalTrigger(seconds=30), id="sync", next_run_time=self.now())
         s.add_job(self.broadcast.watchdog, IntervalTrigger(seconds=3), id="watchdog")
@@ -581,26 +582,45 @@ class Station:
         return next((it for it in b.timeline["items"][:b.index + 1]
                      if it["type"] == "track" and it.get("video_id") == video_id), None)
 
-    async def liked(self, video_id: str) -> None:
+    async def liked(self, video_id: str, actor_tg_id: int | None = None, is_liked: bool | None = None) -> None:
         """A song's likes changed: new counts on the radio page and on the Telegram button."""
         await self.publish()
+        if actor_tg_id is not None and is_liked is not None:
+            await self.hub.send_to_user(actor_tg_id, {"type": "my_like", "video_id": video_id, "liked": is_liked})
         if self.broadcast.on_air and self.broadcast.show_id:
             self.telegram.refresh_likes(self.broadcast.show_id, video_id)
 
     async def tg_like(self, video_id: str, user: dict) -> str:
         """The like button under a Telegram song message: likes, or takes the like back on a second press."""
-        listener = f"tg:{int(user['id'])}"
+        uid = int(user["id"])
+        listener = f"tg:{uid}"
         if await db.fetchone("SELECT 1 FROM likes WHERE video_id = %s AND listener = %s", video_id, listener):
             await db.unlike(video_id, listener)
+            is_liked = False
             text = "Отметка «нравится» убрана"
         else:
             item = self.likeable(video_id)
             if not item:
                 return "Этот трек уже не в эфире"
             await db.like(item, listener, "", self.broadcast.show_id or "", 0)
+            is_liked = True
             text = f"❤️ Вам нравится «{item['title'][:80]}». Самые любимые треки звучат в конце эфира"
-        await self.liked(video_id)
+        await self.liked(video_id, actor_tg_id=uid, is_liked=is_liked)
         return text
+
+    async def tg_start(self, payload: str, user: dict) -> str:
+        """Private /start command in Telegram: confirms website sign-in or greets the listener."""
+        name = telegram.esc(await self._station_name())
+        if payload.startswith("login_"):
+            nonce = payload[6:]
+            if auth.confirm_tg_challenge(nonce, user):
+                return f"✅ Вы вошли на <b>{name}</b>!\n\nВернитесь на страницу радио — можно ставить лайки."
+            return "⏳ Ссылка для входа устарела или уже использована. Попробуйте войти снова на сайте."
+        cfg = await telegram.get_config()
+        url = str(cfg.get("site_url") or "").strip()
+        link = f'\n\n🎧 <a href="{html.escape(url, quote=True)}">Открыть радио</a>' if url else ""
+        return (f"👋 Привет! Это бот <b>{name}</b>.\n\n"
+                f"Чтобы отмечать любимые треки, войдите через Telegram на сайте или нажимайте ❤️ в чате эфира.{link}")
 
     # ---------------------------------------------------------------- public info
 

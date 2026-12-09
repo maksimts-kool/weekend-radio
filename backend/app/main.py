@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import hmac
 import ipaddress
 import logging
@@ -51,7 +50,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="SBA Weekend Radio", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
 app.add_middleware(
     SessionMiddleware, secret_key=config.secret_key(), session_cookie="wr_session",
-    max_age=14 * 24 * 3600, same_site="lax", https_only=False,
+    max_age=90 * 24 * 3600, same_site="lax", https_only=False,
 )
 
 
@@ -103,7 +102,9 @@ async def api_now() -> dict:
 async def ws(websocket: WebSocket) -> None:
     """Live "now playing" updates: a full payload on connect and on every change."""
     await websocket.accept()
-    station.hub.clients.add(websocket)
+    tg_user = websocket.session.get("tg_user") if isinstance(websocket.scope.get("session"), dict) else None
+    tg_id = int(tg_user["id"]) if isinstance(tg_user, dict) and tg_user.get("id") else None
+    station.hub.add(websocket, tg_id)
     try:
         await websocket.send_json(await station.now_payload())
         while True:
@@ -114,14 +115,15 @@ async def ws(websocket: WebSocket) -> None:
     except (WebSocketDisconnect, asyncio.TimeoutError, RuntimeError):
         pass
     finally:
-        station.hub.clients.discard(websocket)
+        station.hub.discard(websocket)
 
 
-# ---------------------------------------------------------------- likes
+# ---------------------------------------------------------------- Telegram listener auth & likes
 
-LIKES_PER_ADDRESS = 3  # one song: at most this many listeners from one IP address (a household, an office)
-LIKE_BURST = 30  # like/unlike presses per address per minute
+LIKE_BURST = 30  # like/unlike presses per listener per minute
+TG_LOGIN_BURST = 10  # login attempts per address per minute
 _like_presses: dict[str, deque] = defaultdict(deque)
+_login_attempts: dict[str, deque] = defaultdict(deque)
 _VIDEO_ID = re.compile(r"^[\w-]{6,20}$")
 
 
@@ -137,48 +139,106 @@ def client_ip(request: Request) -> str:
     return chain[0] if chain else (request.client.host if request.client else "")
 
 
-def _ip_hash(ip: str) -> str:
-    return hashlib.sha256(f"{config.secret_key()}:{ip}".encode()).hexdigest()[:24] if ip else ""
+def _rate_ok(bucket: dict[str, deque], key: str, limit: int) -> bool:
+    presses = bucket[key]
+    now = time.monotonic()
+    while presses and presses[0] < now - 60:
+        presses.popleft()
+    if len(presses) >= limit:
+        return False
+    presses.append(now)
+    return True
 
 
-def _listener(request: Request) -> str:
-    """Anonymous listener id, kept in the signed session cookie."""
-    if not request.session.get("listener"):
-        request.session["listener"] = secrets.token_urlsafe(12)
-    return request.session["listener"]
+def _tg_user(request: Request) -> dict | None:
+    u = request.session.get("tg_user")
+    if isinstance(u, dict) and isinstance(u.get("id"), int):
+        return u
+    return None
+
+
+@app.get("/api/auth/me")
+async def auth_me(request: Request) -> dict:
+    return {
+        "user": _tg_user(request),
+        "telegram_ready": telegram.login_ready(),
+        "bot_username": telegram.bot_username() or None,
+    }
+
+
+@app.post("/api/auth/telegram/start")
+async def auth_telegram_start(request: Request) -> dict:
+    if not _rate_ok(_login_attempts, client_ip(request), TG_LOGIN_BURST):
+        raise HTTPException(429, "Слишком много попыток входа. Попробуйте через минуту.")
+    if not telegram.login_ready():
+        raise HTTPException(503, "Вход через Telegram сейчас недоступен. Попробуйте чуть позже.")
+    sid = request.session.get("tg_login_sid")
+    if not sid:
+        sid = secrets.token_urlsafe(16)
+        request.session["tg_login_sid"] = sid
+    nonce, ttl = auth.create_tg_challenge(sid)
+    return {"url": f"https://t.me/{telegram.bot_username()}?start=login_{nonce}", "expires_in": ttl}
+
+
+@app.get("/api/auth/telegram/status")
+async def auth_telegram_status(request: Request) -> dict:
+    sid = request.session.get("tg_login_sid")
+    if not sid:
+        return {"status": "expired"}
+    status, user = auth.check_tg_challenge(sid)
+    if status == "ok" and user:
+        request.session["tg_user"] = user
+        request.session.pop("tg_login_sid", None)
+        return {"status": "ok", "user": user}
+    if status == "expired":
+        request.session.pop("tg_login_sid", None)
+    return {"status": status}
+
+
+@app.post("/api/auth/telegram/cancel")
+async def auth_telegram_cancel(request: Request) -> dict:
+    sid = request.session.pop("tg_login_sid", None)
+    if sid:
+        auth.cancel_tg_challenge(sid)
+    return {"ok": True}
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(request: Request) -> dict:
+    request.session.pop("tg_user", None)
+    sid = request.session.pop("tg_login_sid", None)
+    if sid:
+        auth.cancel_tg_challenge(sid)
+    return {"ok": True}
 
 
 @app.get("/api/likes/mine")
 async def my_likes(request: Request) -> dict:
-    listener = request.session.get("listener")
-    return {"video_ids": await db.liked_by(listener) if listener else []}
+    user = _tg_user(request)
+    return {"video_ids": await db.liked_by(f"tg:{user['id']}") if user else []}
 
 
 @app.post("/api/likes")
 async def like(request: Request) -> dict:
+    user = _tg_user(request)
+    if not user:
+        raise HTTPException(401, "Войдите через Telegram, чтобы ставить лайки.")
     data = await body(request)
     video_id = str(data.get("video_id") or "")
     if not _VIDEO_ID.match(video_id):
         raise HTTPException(400, "Bad song")
-    ip = client_ip(request)
-    presses = _like_presses[ip]
-    now = time.monotonic()
-    while presses and presses[0] < now - 60:
-        presses.popleft()
-    if len(presses) >= LIKE_BURST:
+    listener = f"tg:{user['id']}"
+    if not _rate_ok(_like_presses, listener, LIKE_BURST):
         raise HTTPException(429, "Слишком много нажатий. Попробуйте через минуту.")
-    presses.append(now)
-    listener = _listener(request)
     liked = bool(data.get("liked", True))
     if liked:
         item = station.likeable(video_id)
         if not item:
             raise HTTPException(409, "Отметить можно только трек, который звучит или уже прозвучал в эфире.")
-        if not await db.like(item, listener, _ip_hash(ip), station.broadcast.show_id or "", LIKES_PER_ADDRESS):
-            raise HTTPException(429, "С этого адреса этот трек уже отметили несколько раз.")
+        await db.like(item, listener, "", station.broadcast.show_id or "", 0)
     else:
         await db.unlike(video_id, listener)
-    await station.liked(video_id)
+    await station.liked(video_id, actor_tg_id=user["id"], is_liked=liked)
     count = (await db.like_counts([video_id])).get(video_id, 0)
     return {"video_id": video_id, "liked": liked, "count": count}
 
@@ -215,7 +275,7 @@ async def login(request: Request) -> dict:
 
 @app.post("/api/admin/logout")
 async def logout(request: Request) -> dict:
-    request.session.clear()
+    request.session.pop("admin", None)
     return {"ok": True}
 
 

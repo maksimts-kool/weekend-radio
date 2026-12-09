@@ -76,9 +76,72 @@
 }
 .r-top-right { display: flex; align-items: center; gap: 14px; flex: none; }
 .r-listeners { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+.r-tg-btn, .r-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.r-tg-btn { cursor: pointer; color: #54b7ff; border-color: rgba(42, 160, 245, 0.35); transition: background 150ms, border-color 150ms; }
+.r-tg-btn:hover { background: rgba(42, 160, 245, 0.12); border-color: rgba(42, 160, 245, 0.65); }
+.r-tg-btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.r-user > svg { color: #54b7ff; flex: none; }
+.r-user-name { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
+.r-user-out {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  margin-left: 2px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 150ms;
+}
+.r-user-out:hover { color: var(--text); }
 @media (max-width: 40em) {
   .r-top .r-live { display: none; } /* the hero and the player bar already show it */
+  .r-user-name { max-width: 84px; }
 }
+
+/* Telegram login modal */
+.r-modal {
+  background: #0b1b21 !important;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #eaf6f8 !important;
+}
+.r-modal-head { background: transparent !important; color: #eaf6f8 !important; }
+.r-modal-close { color: #86a3ab !important; }
+.r-modal-title { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: 16px; }
+.r-modal-title svg { color: #2aabee; }
+.r-modal-body { display: flex; flex-direction: column; gap: 16px; }
+.r-modal-text { margin: 0; font-size: 14px; line-height: 1.5; color: #9eb7bf; }
+.r-tg-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 18px;
+  border-radius: 10px;
+  background: #2aabee;
+  color: #031520;
+  font-weight: 600;
+  font-size: 15px;
+  text-decoration: none;
+  transition: filter 150ms;
+}
+.r-tg-cta:hover { filter: brightness(1.08); }
+.r-modal-wait { display: flex; align-items: center; gap: 10px; font-size: 13px; color: #86a3ab; }
+.r-modal-err { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; font-size: 14px; color: #ff8a9d; }
+.r-modal-err p { margin: 0; }
 
 .r-live {
   display: inline-flex;

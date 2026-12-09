@@ -104,7 +104,14 @@ def public_config(cfg: dict) -> dict:
     """For the control panel: everything except the token itself."""
     token = str(cfg.get("token") or "")
     hint = f"{token.split(':')[0]}:…{token[-4:]}" if ":" in token else ("set" if token else "")
-    return {**{k: v for k, v in cfg.items() if k != "token"}, "token_set": bool(token), "token_hint": hint}
+    return {
+        **{k: v for k, v in cfg.items() if k != "token"},
+        "token_set": bool(token),
+        "token_hint": hint,
+        "polling_ok": polling_ok(),
+        "bot_username": bot_username(),
+        "polling_error": polling_error(),
+    }
 
 
 # ====================================================================== message texts (pure)
@@ -568,39 +575,68 @@ async def play_through(cfg: dict, views: list[dict], pause: float = 5.0) -> None
     log.info("Telegram test message went through %d states", len(views))
 
 
-# ====================================================================== like presses (getUpdates)
+# ====================================================================== like presses & login (getUpdates)
 
 UPDATE_TYPES = ["message", "channel_post", "my_chat_member", "chat_member", "callback_query"]
 OnLike = Callable[[str, dict], Awaitable[str]]  # (video id, Telegram user) -> the answer shown to them
-_poll: dict[str, Any] = {"ok": False, "token": "", "recent": deque(maxlen=300)}
+OnStart = Callable[[str, dict], Awaitable[str]]  # (/start payload, Telegram user) -> reply in private chat
+_poll: dict[str, Any] = {"ok": False, "token": "", "bot_username": "", "error": "", "recent": deque(maxlen=300)}
 
 
 def polling_ok() -> bool:
-    """Whether like presses are being received right now (else the like button is left out)."""
+    """Whether updates (like presses and login confirmations) are being received right now."""
     return bool(_poll["ok"])
 
 
-async def poll_updates(on_like: OnLike) -> None:
-    """Long-poll Telegram for presses of the like button, for as long as the API runs."""
-    offset, warned = 0, ""
+def bot_username() -> str:
+    return str(_poll["bot_username"] or "")
+
+
+def polling_error() -> str:
+    return str(_poll["error"] or "")
+
+
+def login_ready() -> bool:
+    """Whether the website can sign listeners in via the Telegram bot right now."""
+    return bool(_poll["ok"] and _poll["bot_username"])
+
+
+def _private_start(u: dict) -> tuple[dict, str] | None:
+    msg = u.get("message")
+    if not isinstance(msg, dict) or (msg.get("chat") or {}).get("type") != "private":
+        return None
+    text = str(msg.get("text") or "").strip()
+    if not text.startswith("/start"):
+        return None
+    parts = text.split(None, 1)
+    if parts[0].split("@", 1)[0].lower() != "/start":
+        return None
+    return msg, (parts[1].strip() if len(parts) > 1 else "")
+
+
+async def poll_updates(on_like: OnLike, on_start: OnStart | None = None) -> None:
+    """Long-poll Telegram for like presses and private /start login confirmations."""
+    offset, warned, first = 0, "", True
     while True:
         cfg = await get_config()
-        if not ready(cfg) or not cfg.get("like_button", True):
-            _poll["ok"] = False
-            await asyncio.sleep(15)
+        token = str(cfg.get("token") or "").strip()
+        if not token:
+            _poll.update(ok=False, token="", bot_username="", error="")
+            await asyncio.sleep(5)
             continue
-        if cfg["token"] != _poll["token"]:
-            offset = 0
-            _poll.update(token=cfg["token"], ok=False)
+        if token != _poll["token"]:
+            offset, first = 0, True
+            _poll.update(token=token, ok=False, bot_username="", error="")
             _poll["recent"].clear()
         try:
-            updates = await call(cfg["token"], "getUpdates",
-                                 {"offset": offset, "timeout": 20, "allowed_updates": UPDATE_TYPES})
+            updates = await call(token, "getUpdates",
+                                 {"offset": offset, "timeout": 0 if first else 20, "allowed_updates": UPDATE_TYPES})
         except TelegramError as exc:
             _poll["ok"] = False
             webhook = "webhook" in str(exc).lower()
+            _poll["error"] = "The bot has a webhook set" if webhook else str(exc)
             if str(exc) != warned:
-                log.warning("Telegram like button is off: %s", "the bot has a webhook set" if webhook else exc)
+                log.warning("Telegram polling is off: %s", _poll["error"])
                 warned = str(exc)
             # Another reader (a redeploy overlapping this one) goes away soon; a webhook stays.
             await asyncio.sleep(300 if webhook else 10 if exc.code == 409 else 30)
@@ -609,17 +645,47 @@ async def poll_updates(on_like: OnLike) -> None:
             raise
         except Exception:
             log.exception("Telegram polling failed")
+            _poll.update(ok=False, error="Polling failed")
             await asyncio.sleep(30)
             continue
+        first = False
         if not _poll["ok"] and warned:
-            log.info("Telegram like button is back")
-        _poll["ok"], warned = True, ""
+            log.info("Telegram polling is back")
+        _poll["ok"], _poll["error"], warned = True, "", ""
+        if not _poll["bot_username"]:
+            try:
+                me = await call(token, "getMe")
+                if isinstance(me, dict) and me.get("username"):
+                    _poll["bot_username"] = str(me["username"])
+            except TelegramError as exc:
+                log.info("Telegram: could not read bot username: %s", exc)
         for u in updates or []:
             offset = max(offset, int(u.get("update_id", 0)) + 1)
             if u.get("callback_query"):
                 await _answer(cfg, u["callback_query"], on_like)
+            elif on_start and (start := _private_start(u)) is not None:
+                await _handle_start(cfg, start[0], start[1], on_start)
             else:
                 _poll["recent"].append(u)
+
+
+async def _handle_start(cfg: dict, msg: dict, payload: str, on_start: OnStart) -> None:
+    user = msg.get("from") or {}
+    chat_id = (msg.get("chat") or {}).get("id")
+    if not chat_id or not user.get("id"):
+        return
+    try:
+        reply = await on_start(payload, user)
+    except Exception:
+        log.exception("Telegram /start failed")
+        reply = "Не получилось выполнить вход. Попробуйте ещё раз на сайте."
+    if reply:
+        try:
+            await call(cfg["token"], "sendMessage", {
+                "chat_id": chat_id, "text": reply, "parse_mode": "HTML", "disable_web_page_preview": True,
+            })
+        except TelegramError as exc:
+            log.info("Telegram: could not reply to /start: %s", exc)
 
 
 async def _answer(cfg: dict, cq: dict, on_like: OnLike) -> None:

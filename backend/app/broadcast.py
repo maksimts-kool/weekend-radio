@@ -21,6 +21,16 @@ class Hub:
 
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
+        self.users: dict[WebSocket, int] = {}
+
+    def add(self, ws: WebSocket, tg_id: int | None = None) -> None:
+        self.clients.add(ws)
+        if tg_id is not None:
+            self.users[ws] = tg_id
+
+    def discard(self, ws: WebSocket) -> None:
+        self.clients.discard(ws)
+        self.users.pop(ws, None)
 
     async def send_all(self, payload: dict) -> None:
         dead = []
@@ -30,7 +40,20 @@ class Hub:
             except Exception:
                 dead.append(ws)
         for ws in dead:
-            self.clients.discard(ws)
+            self.discard(ws)
+
+    async def send_to_user(self, tg_id: int, payload: dict) -> None:
+        """Push a personal update (e.g. a like toggled in Telegram) to this user's open tabs."""
+        dead = []
+        for ws, uid in list(self.users.items()):
+            if uid != tg_id:
+                continue
+            try:
+                await asyncio.wait_for(ws.send_json(payload), 5)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.discard(ws)
 
 
 class Broadcaster:

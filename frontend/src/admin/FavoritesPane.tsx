@@ -44,7 +44,8 @@ export function FavoritesPane() {
         </Button>
       </PaneHeader>
       <Text size="sm" c="dimmed" mt={-8}>
-        Listeners press the heart on the radio page for a song that is playing or has just played. Each show ends
+        Listeners sign in with Telegram on the radio page (or tap the like button in the Telegram group chat) to like
+        a song that is playing or has just played — one vote per Telegram account across both places. Each show ends
         with a section of the most liked songs; they leave the playlist for that night, and the rest of the show is
         planned around them.
       </Text>

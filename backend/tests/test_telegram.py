@@ -137,4 +137,49 @@ def test_like_presses_are_received_and_answered(monkeypatch):
     assert telegram.polling_ok()
     # While polling, the chat list comes from what the poller saw.
     assert asyncio.run(telegram.recent_chats(cfg["token"]))[0]["title"] == "Fans"
-    telegram._poll["ok"] = False
+    telegram._poll.update(ok=False, bot_username="", token="", error="")
+
+
+def test_private_start_confirms_login_and_group_start_is_ignored(monkeypatch):
+    import asyncio
+
+    cfg = {**telegram.DEFAULT_CONFIG, "enabled": False, "token": "1:" + "b" * 30, "chat_id": ""}
+    calls, starts = [], []
+    batches = [[
+        {"update_id": 20, "message": {"chat": {"id": 555, "type": "private"}, "from": {"id": 555, "first_name": "Max"},
+                                      "text": "/start login_abc123"}},
+        {"update_id": 21, "message": {"chat": {"id": -100, "type": "supergroup", "title": "Fans"},
+                                      "from": {"id": 777}, "text": "/start login_ignored"}},
+    ]]
+
+    async def fake_call(token, method, data=None, files=None):
+        calls.append((method, data))
+        if method == "getUpdates":
+            if not batches:
+                raise asyncio.CancelledError
+            return batches.pop(0)
+        if method == "getMe":
+            return {"id": 1, "username": "sba_radio_bot"}
+        return True
+
+    async def fake_config():
+        return cfg
+
+    async def on_like(video_id, user):
+        return ""
+
+    async def on_start(payload, user):
+        starts.append((payload, user["id"]))
+        return "✅ ok"
+
+    monkeypatch.setattr(telegram, "call", fake_call)
+    monkeypatch.setattr(telegram, "get_config", fake_config)
+    telegram._poll.update(ok=False, bot_username="", token="", error="")
+    try:
+        asyncio.run(telegram.poll_updates(on_like, on_start))
+    except asyncio.CancelledError:
+        pass
+    assert starts == [("login_abc123", 555)]
+    assert any(m == "sendMessage" and d["chat_id"] == 555 and d["text"] == "✅ ok" for m, d in calls)
+    assert telegram.login_ready() and telegram.bot_username() == "sba_radio_bot"
+    telegram._poll.update(ok=False, bot_username="", token="", error="")

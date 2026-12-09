@@ -92,6 +92,18 @@ export interface NowPayload {
   likes?: Record<string, number>;
 }
 
+export interface TelegramUser {
+  id: number;
+  name: string;
+  username?: string;
+}
+
+export interface AuthMe {
+  user: TelegramUser | null;
+  telegram_ready: boolean;
+  bot_username: string | null;
+}
+
 // ------------------------------------------------------------------ admin
 
 export interface Settings {
@@ -236,6 +248,10 @@ export interface TelegramConfig {
   token_set: boolean;
   /** "123456:…abcd": enough to recognise the saved token. */
   token_hint: string;
+  /** Live update poller status (powers chat likes and website Telegram login). */
+  polling_ok?: boolean;
+  bot_username?: string;
+  polling_error?: string;
 }
 
 export interface TelegramView {

@@ -8,7 +8,9 @@ import { api, type TelegramConfig, type TelegramPreview, type TelegramView } fro
 import { useAdmin } from "./ctx";
 import { PaneHeader, toNumber } from "./ui";
 
-type Form = Omit<TelegramConfig, "token_set" | "token_hint"> & { token: string };
+type Form = Omit<TelegramConfig, "token_set" | "token_hint" | "polling_ok" | "bot_username" | "polling_error"> & {
+  token: string;
+};
 type Check = {
   bot: string; bot_name: string; chat?: string; chat_type?: string; status?: string; can_post?: boolean; can_pin?: boolean;
   forum?: boolean;
@@ -64,7 +66,8 @@ export function TelegramPane() {
 
       <Text size="sm" c="dimmed" maw={760}>
         The bot keeps one message per show in your group and edits it as the show goes on: an announcement before air,
-        the intro with the songs coming up, then every song as it starts, and a thank-you when the show ends.
+        the intro with the songs coming up, then every song as it starts, and a thank-you when the show ends. It also
+        powers Telegram sign-in for likes on the radio page, so each listener has one identity across the site and chat.
       </Text>
 
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg">
@@ -72,10 +75,22 @@ export function TelegramPane() {
           <Stack gap="sm">
             <Group justify="space-between">
               <Title order={4}>Bot and chat</Title>
-              <Badge variant="light" color={tg.enabled && ready ? "green" : "gray"}>
-                {tg.enabled && ready ? "Posting" : tg.enabled ? "Not set up" : "Off"}
-              </Badge>
+              <Group gap="xs">
+                {tg.token_set && (
+                  <Badge variant="light" color={tg.polling_ok ? "cyan" : "yellow"}>
+                    {tg.polling_ok ? `Likes & login${tg.bot_username ? ` (@${tg.bot_username})` : ""}` : "Polling off"}
+                  </Badge>
+                )}
+                <Badge variant="light" color={tg.enabled && ready ? "green" : "gray"}>
+                  {tg.enabled && ready ? "Posting" : tg.enabled ? "Not set up" : "Off"}
+                </Badge>
+              </Group>
             </Group>
+            {tg.token_set && tg.polling_error && (
+              <Text size="xs" c="yellow">
+                Telegram likes &amp; website login unavailable: {tg.polling_error}
+              </Text>
+            )}
             <Checkbox label="Post show updates to the chat" checked={form.enabled}
               onChange={(e) => set("enabled", e.currentTarget.checked)} />
             <PasswordInput label="Bot token" autoComplete="off"

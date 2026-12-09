@@ -1,11 +1,21 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { NowPayload } from "../api";
 
+export interface NowPlayingOptions {
+  /** Reconnect when the signed-in Telegram user changes so the server binds the socket to their id. */
+  reconnectKey?: number | null;
+  /** Called when the signed-in user toggles a like from Telegram or another browser tab. */
+  onMyLike?: (videoId: string, liked: boolean) => void;
+}
+
 /** Live "now playing" state over WebSocket, falling back to polling while disconnected. */
-export function useNowPlaying() {
+export function useNowPlaying(opts: NowPlayingOptions = {}) {
+  const { reconnectKey = null, onMyLike } = opts;
   const [data, setData] = useState<NowPayload | null>(null);
   const [clockOffset, setClockOffset] = useState(0); // server time - local time, seconds
   const [connected, setConnected] = useState(false);
+  const onMyLikeRef = useRef(onMyLike);
+  onMyLikeRef.current = onMyLike;
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -46,6 +56,9 @@ export function useNowPlaying() {
       ws.onmessage = (e) => {
         const d = JSON.parse(e.data);
         if (d?.type === "now") apply(d);
+        else if (d?.type === "my_like" && typeof d.video_id === "string") {
+          onMyLikeRef.current?.(d.video_id, Boolean(d.liked));
+        }
       };
       ws.onclose = () => {
         setConnected(false);
@@ -66,7 +79,7 @@ export function useNowPlaying() {
       window.clearInterval(pingTimer);
       window.clearTimeout(reconnectTimer);
     };
-  }, []);
+  }, [reconnectKey]);
 
   return { data, clockOffset, connected };
 }

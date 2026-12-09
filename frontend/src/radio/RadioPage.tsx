@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { Button, CopyButton, Loader, Slider, Tooltip } from "@mantine/core";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Button, CopyButton, Loader, Modal, Slider, Tooltip } from "@mantine/core";
 import {
-  IconBroadcast, IconCalendarEvent, IconCheck, IconCopy, IconHeadphones, IconHeart, IconHeartFilled, IconHistory, IconMicrophone2,
-  IconMusic, IconPlayerPauseFilled, IconPlayerPlayFilled, IconPlaylist, IconSparkles, IconTimeline,
-  IconVolume, IconVolume2, IconVolume3, IconWorld,
+  IconBrandTelegram, IconBroadcast, IconCalendarEvent, IconCheck, IconCopy, IconExternalLink, IconHeadphones,
+  IconHeart, IconHeartFilled, IconHistory, IconLogout, IconMicrophone2, IconMusic, IconPlayerPauseFilled,
+  IconPlayerPlayFilled, IconPlaylist, IconSparkles, IconTimeline, IconVolume, IconVolume2, IconVolume3, IconWorld,
   type Icon,
 } from "@tabler/icons-react";
-import type { Item, NowPayload, Section } from "../api";
+import type { AuthMe, Item, NowPayload, Section, TelegramUser } from "../api";
 import { clock } from "../format";
 import { Cover } from "../Cover";
 import { DAY_RU, dayMonthRu, hoursRu, minutesRu, plural, timeRu, untilRu } from "./ru";
@@ -28,12 +28,18 @@ const KIND_ICON: Record<Section["kind"], Icon> = { playlist: IconMusic, related:
 const css = (vars: Record<string, string | number>) => vars as React.CSSProperties;
 
 export function RadioPage() {
-  const { data, clockOffset } = useNowPlaying();
+  const auth = useTelegramAuth();
+  const remoteLike = useRef<(videoId: string, liked: boolean) => void>(() => {});
+  const { data, clockOffset } = useNowPlaying({
+    reconnectKey: auth.user?.id ?? null,
+    onMyLike: (videoId, liked) => remoteLike.current(videoId, liked),
+  });
   const now = Date.now() / 1000 + clockOffset;
   useTick(250);
 
   const player = usePlayer(!!data?.on_air, !!data?.resuming);
-  const likes = useLikes(data?.likes);
+  const likes = useLikes(data?.likes, auth);
+  remoteLike.current = likes.applyRemote;
   const [heroVisible, heroRef] = useInView();
 
   useEffect(() => {
@@ -58,7 +64,7 @@ export function RadioPage() {
   return (
     <div className="radio" data-bar={live ? "" : undefined}>
       <div className="r-wrap">
-        <TopBar data={data} />
+        <TopBar data={data} auth={auth} />
         {live ? (
           <>
             <div ref={heroRef}><NowPlaying data={live} now={now} player={player} likes={likes} /></div>
@@ -83,6 +89,7 @@ export function RadioPage() {
         <Footer data={data} />
       </div>
       {live && <PlayerBar data={live} now={now} player={player} likes={likes} shown={!heroVisible} />}
+      <TelegramLoginModal auth={auth} />
     </div>
   );
 }
@@ -156,7 +163,7 @@ function kindOf(item: Item, sec: Section | undefined) {
 
 // ---------------------------------------------------------------- top bar
 
-function TopBar({ data }: { data: NowPayload }) {
+function TopBar({ data, auth }: { data: NowPayload; auth: TelegramAuth }) {
   return (
     <header className="r-top">
       <a className="r-brand" href="/">
@@ -171,6 +178,20 @@ function TopBar({ data }: { data: NowPayload }) {
           </span>
         )}
         <span className="r-live" data-on={data.on_air || undefined}>{data.on_air ? "В эфире" : "Не в эфире"}</span>
+        {auth.user ? (
+          <span className="r-user">
+            <IconBrandTelegram size={15} />
+            <span className="r-user-name">{auth.user.name}</span>
+            <button className="r-user-out" onClick={auth.logout} title="Выйти из Telegram" aria-label="Выйти из Telegram">
+              <IconLogout size={14} />
+            </button>
+          </span>
+        ) : auth.loaded && auth.ready ? (
+          <button className="r-tg-btn" onClick={() => auth.openLogin()} title="Войти через Telegram, чтобы ставить лайки">
+            <IconBrandTelegram size={15} />
+            <span>Войти</span>
+          </button>
+        ) : null}
       </div>
     </header>
   );
@@ -337,38 +358,203 @@ function usePlayer(onAir: boolean, resuming: boolean) {
 
 type Player = ReturnType<typeof usePlayer>;
 
-// ---------------------------------------------------------------- likes
+// ---------------------------------------------------------------- Telegram auth & likes
+
+type LoginStatus = "idle" | "loading" | "waiting" | "expired" | "error";
 
 /**
- * Likes: the server keeps them (an anonymous id in this browser's cookie); counts arrive with
- * every "now playing" update. A press shows at once and is undone if the server says no.
+ * Listener sign-in via Telegram bot deep-link. Keeps the radio page (and audio stream) open
+ * while the listener taps Start in Telegram, then applies any pending like automatically.
  */
-function useLikes(counts: Record<string, number> | undefined) {
+function useTelegramAuth() {
+  const [user, setUser] = useState<TelegramUser | null>(null);
+  const [ready, setReady] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [loginUrl, setLoginUrl] = useState("");
+  const [status, setStatus] = useState<LoginStatus>("idle");
+  const [error, setError] = useState("");
+  const [pendingLike, setPendingLike] = useState<string | null>(null);
+  const pollTimer = useRef<number | undefined>(undefined);
+  const attempt = useRef(0);
+
+  const stopPoll = useCallback(() => {
+    window.clearInterval(pollTimer.current);
+    pollTimer.current = undefined;
+  }, []);
+
+  useEffect(() => {
+    fetch("/api/auth/me", { cache: "no-store", credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: AuthMe | null) => {
+        if (d) {
+          setUser(d.user);
+          setReady(d.telegram_ready);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setLoaded(true));
+    return stopPoll;
+  }, [stopPoll]);
+
+  const startChallenge = useCallback(async () => {
+    stopPoll();
+    const myAttempt = ++attempt.current;
+    setStatus("loading");
+    setError("");
+    setLoginUrl("");
+    try {
+      const res = await fetch("/api/auth/telegram/start", { method: "POST", credentials: "same-origin" });
+      const d = await res.json().catch(() => ({}));
+      if (attempt.current !== myAttempt) return;
+      if (!res.ok) throw new Error(d?.error || "Не удалось подготовить вход через Telegram.");
+      setLoginUrl(d.url);
+      setStatus("waiting");
+      pollTimer.current = window.setInterval(async () => {
+        if (attempt.current !== myAttempt) return;
+        try {
+          const r = await fetch("/api/auth/telegram/status", { cache: "no-store", credentials: "same-origin" });
+          const s = await r.json().catch(() => ({}));
+          if (attempt.current !== myAttempt) return;
+          if (s.status === "ok" && s.user) {
+            stopPoll();
+            setUser(s.user);
+            setModalOpen(false);
+            setStatus("idle");
+          } else if (s.status === "expired") {
+            stopPoll();
+            setStatus("expired");
+          }
+        } catch {
+          /* transient network blip: keep polling */
+        }
+      }, 1500);
+    } catch (e) {
+      if (attempt.current !== myAttempt) return;
+      setStatus("error");
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, [stopPoll]);
+
+  const openLogin = useCallback((videoId?: string) => {
+    if (videoId) setPendingLike(videoId);
+    setModalOpen(true);
+    void startChallenge();
+  }, [startChallenge]);
+
+  const closeLogin = useCallback(() => {
+    attempt.current += 1;
+    stopPoll();
+    setModalOpen(false);
+    setPendingLike(null);
+    if (status === "waiting" || status === "loading") {
+      fetch("/api/auth/telegram/cancel", { method: "POST", credentials: "same-origin" }).catch(() => {});
+    }
+    setStatus("idle");
+  }, [status, stopPoll]);
+
+  const logout = useCallback(async () => {
+    stopPoll();
+    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+    setUser(null);
+    setPendingLike(null);
+  }, [stopPoll]);
+
+  const onUnauthenticated = useCallback((videoId: string) => {
+    setUser(null);
+    openLogin(videoId);
+  }, [openLogin]);
+
+  const clearPendingLike = useCallback(() => setPendingLike(null), []);
+
+  return {
+    user, ready, loaded, modalOpen, loginUrl, status, error, pendingLike,
+    openLogin, closeLogin, retry: startChallenge, logout, onUnauthenticated, clearPendingLike,
+  };
+}
+
+type TelegramAuth = ReturnType<typeof useTelegramAuth>;
+
+function TelegramLoginModal({ auth }: { auth: TelegramAuth }) {
+  return (
+    <Modal
+      opened={auth.modalOpen}
+      onClose={auth.closeLogin}
+      centered
+      size="sm"
+      radius="lg"
+      title={<span className="r-modal-title"><IconBrandTelegram size={20} /> Вход через Telegram</span>}
+      classNames={{ content: "r-modal", header: "r-modal-head", close: "r-modal-close" }}
+    >
+      <div className="r-modal-body">
+        <p className="r-modal-text">
+          Войдите через Telegram, чтобы ставить лайки. Один аккаунт работает на сайте и в чате эфира — музыка не прервётся.
+        </p>
+
+        {auth.status === "loading" && (
+          <div className="r-modal-wait">
+            <Loader size="xs" color="#01d5eb" /> Готовим ссылку…
+          </div>
+        )}
+
+        {auth.status === "waiting" && auth.loginUrl && (
+          <>
+            <a className="r-tg-cta" href={auth.loginUrl} target="_blank" rel="noopener noreferrer">
+              <IconBrandTelegram size={18} />
+              Открыть Telegram
+              <IconExternalLink size={15} />
+            </a>
+            <div className="r-modal-wait">
+              <Loader size="xs" color="#01d5eb" />
+              <span>Нажмите «Запустить» в боте — страница обновится сама.</span>
+            </div>
+          </>
+        )}
+
+        {auth.status === "expired" && (
+          <div className="r-modal-err">
+            <p>Ссылка устарела.</p>
+            <Button size="sm" variant="light" color="cyan" onClick={auth.retry}>Получить новую ссылку</Button>
+          </div>
+        )}
+
+        {auth.status === "error" && (
+          <div className="r-modal-err">
+            <p>{auth.error}</p>
+            <Button size="sm" variant="light" color="cyan" onClick={auth.retry}>Попробовать снова</Button>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * Likes: tied to the signed-in Telegram account (shared with the Telegram group like button).
+ * Counts arrive with every "now playing" update; personal heart state stays synced over WebSocket.
+ */
+function useLikes(counts: Record<string, number> | undefined, auth: TelegramAuth) {
   const [mine, setMine] = useState<Set<string>>(new Set());
   const [own, setOwn] = useState<Record<string, number>>({}); // counts after our own presses
   const [error, setError] = useState("");
   const errorTimer = useRef<number | undefined>(undefined);
+  const countsRef = useRef(counts);
+  countsRef.current = counts;
 
-  useEffect(() => {
-    fetch("/api/likes/mine", { cache: "no-store", credentials: "same-origin" })
-      .then((r) => (r.ok ? r.json() : { video_ids: [] }))
-      .then((d: { video_ids: string[] }) => setMine(new Set(d.video_ids)))
-      .catch(() => {});
+  const showError = useCallback((msg: string) => {
+    setError(msg);
+    window.clearTimeout(errorTimer.current);
+    errorTimer.current = window.setTimeout(() => setError(""), 5000);
   }, []);
-  useEffect(() => setOwn({}), [counts]); // fresh counts from the server win
 
-  const count = (id: string) => own[id] ?? counts?.[id] ?? 0;
-
-  const toggle = async (id: string) => {
-    const liked = !mine.has(id);
+  const sendToggle = useCallback(async (id: string, liked: boolean, prevCount: number) => {
     const flip = (on: boolean) => setMine((m) => {
       const next = new Set(m);
       if (on) next.add(id); else next.delete(id);
       return next;
     });
-    const before = count(id);
     flip(liked);
-    setOwn((o) => ({ ...o, [id]: Math.max(0, before + (liked ? 1 : -1)) }));
+    setOwn((o) => ({ ...o, [id]: Math.max(0, prevCount + (liked ? 1 : -1)) }));
     try {
       const res = await fetch("/api/likes", {
         method: "POST", credentials: "same-origin",
@@ -376,18 +562,67 @@ function useLikes(counts: Record<string, number> | undefined) {
         body: JSON.stringify({ video_id: id, liked }),
       });
       const d = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        flip(!liked);
+        setOwn((o) => ({ ...o, [id]: prevCount }));
+        auth.onUnauthenticated(id);
+        return;
+      }
       if (!res.ok) throw new Error(d?.error || "Не получилось. Попробуйте ещё раз.");
       setOwn((o) => ({ ...o, [id]: d.count }));
     } catch (e) {
       flip(!liked);
-      setOwn((o) => ({ ...o, [id]: before }));
-      setError(e instanceof Error ? e.message : String(e));
-      window.clearTimeout(errorTimer.current);
-      errorTimer.current = window.setTimeout(() => setError(""), 5000);
+      setOwn((o) => ({ ...o, [id]: prevCount }));
+      showError(e instanceof Error ? e.message : String(e));
     }
+  }, [auth.onUnauthenticated, showError]);
+
+  useEffect(() => {
+    if (!auth.user) {
+      setMine(new Set());
+      return;
+    }
+    let cancelled = false;
+    fetch("/api/likes/mine", { cache: "no-store", credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : { video_ids: [] }))
+      .then((d: { video_ids: string[] }) => {
+        if (cancelled) return;
+        const set = new Set(d.video_ids);
+        setMine(set);
+        const pending = auth.pendingLike;
+        if (pending) {
+          auth.clearPendingLike();
+          if (!set.has(pending)) {
+            void sendToggle(pending, true, countsRef.current?.[pending] ?? 0);
+          }
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [auth.user?.id]);
+
+  useEffect(() => setOwn({}), [counts]); // fresh counts from the server win
+
+  const count = (id: string) => own[id] ?? counts?.[id] ?? 0;
+
+  const applyRemote = useCallback((videoId: string, liked: boolean) => {
+    setMine((m) => {
+      const next = new Set(m);
+      if (liked) next.add(videoId); else next.delete(videoId);
+      return next;
+    });
+  }, []);
+
+  const toggle = async (id: string) => {
+    if (!auth.user) {
+      if (auth.ready) auth.openLogin(id);
+      else showError("Вход через Telegram сейчас недоступен.");
+      return;
+    }
+    await sendToggle(id, !mine.has(id), count(id));
   };
 
-  return { mine, count, toggle, error };
+  return { mine, count, toggle, applyRemote, error, signedIn: !!auth.user };
 }
 
 type Likes = ReturnType<typeof useLikes>;
@@ -396,10 +631,14 @@ function LikeButton({ id, likes, size = "md" }: { id: string; likes: Likes; size
   const on = likes.mine.has(id);
   const n = likes.count(id);
   const I = on ? IconHeartFilled : IconHeart;
+  const title = !likes.signedIn
+    ? "Войти через Telegram, чтобы поставить лайк"
+    : on
+      ? "Вам нравится. Нажмите ещё раз, чтобы убрать"
+      : "Нравится: самые любимые треки звучат в конце эфира";
   return (
     <button className="r-like" data-on={on || undefined} data-size={size} onClick={() => likes.toggle(id)}
-      aria-pressed={on} aria-label={on ? "Убрать из любимых" : "Нравится"}
-      title={on ? "Вам нравится. Нажмите ещё раз, чтобы убрать" : "Нравится: самые любимые треки звучат в конце эфира"}>
+      aria-pressed={on} aria-label={on ? "Убрать из любимых" : "Нравится"} title={title}>
       <I size={size === "lg" ? 26 : size === "md" ? 20 : 16} key={String(on)} />
       {n > 0 && <span className="r-mono">{n}</span>}
     </button>

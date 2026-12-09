@@ -79,10 +79,13 @@ Listen to examples in `branding/samples/`.
 
 ## Likes and "Most favorited"
 
-Listeners press the heart on the radio page (or the like button under the song in Telegram) for the song that is playing or one that played
-earlier in the show (songs coming up show their likes but can't be liked yet). No account is
-needed: each browser gets an anonymous id in its cookie, one like per song. One IP address can
-like a song at most 3 times (a household or an office), and at most 30 presses a minute.
+Listeners like the song that is playing or one that played earlier in the show (songs coming up
+show their likes but can't be liked yet) either on the radio page after signing in via Telegram
+or directly via the like button under the song in the Telegram group chat. Both places share the
+same Telegram user identity (`tg:<user_id>`), so each listener gets one like per song and heart
+state stays synced in real time between Telegram and open browser tabs. Website sign-in uses a
+one-tap bot deep-link (`/start login_…`) with no `@BotFather` domain setup required and keeps
+live audio playing uninterrupted.
 
 Every show ends with a **Most favorited** section: the most liked songs, as a countdown with the
 most liked one last (or most liked first), introduced by its own announcement. They leave the
