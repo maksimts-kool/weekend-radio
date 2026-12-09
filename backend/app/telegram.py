@@ -151,8 +151,19 @@ def _playlist_line(playlist: dict | None) -> str | None:
     return f"💿 Плейлист «{esc(cut(playlist['name'], 60))}»"
 
 
+def _extra_playlists_line(extra_playlists: list[dict] | None) -> str | None:
+    items = [ep for ep in (extra_playlists or []) if ep.get("name")]
+    if not items:
+        return None
+    parts = [
+        f"«{esc(cut(ep['name'], 40))}»" + (f" ({int(ep['share_pct'])}%)" if ep.get("share_pct") else "")
+        for ep in items
+    ]
+    return ("🎶 Доп. плейлисты: " if len(parts) > 1 else "🎶 Доп. плейлист: ") + ", ".join(parts)
+
+
 def _song_line(n: int, it: dict) -> str:
-    mark = {"related": " ✨", "favorites": " ❤️"}.get(it.get("source") or "", "")
+    mark = {"extra": " 🎶", "related": " ✨", "favorites": " ❤️"}.get(it.get("source") or "", "")
     return f"{n}. {esc(cut(it.get('artist'), 40))} — {esc(cut(it.get('title'), 60))}{mark}"
 
 
@@ -180,13 +191,15 @@ def _next_line(next_start: datetime | None) -> str | None:
     return f"📅 Следующий эфир: {day_line(next_start.date()).lower()}, в {next_start:%H:%M}"
 
 
-def view_announce(station: str, start: datetime, duration_min: int, playlist: dict | None) -> dict:
+def view_announce(station: str, start: datetime, duration_min: int, playlist: dict | None,
+                  extra_playlists: list[dict] | None = None) -> dict:
     caption = _join(
         _header("🔔", "Скоро в эфире", station),
         "",
         f"📅 {day_line(start.date())}, начало в {start:%H:%M}",
         f"⏱ {announce.duration_words(duration_min).capitalize()} музыки",
         _playlist_line(playlist),
+        _extra_playlists_line(extra_playlists),
         "",
         "Подключайтесь — до встречи в эфире!",
     )
@@ -211,12 +224,13 @@ def _with_queue(lines: list[str | None], up_next: list[dict]) -> str:
 
 
 def view_intro(station: str, day: date, playlist: dict | None, up_next: list[dict], mixed: bool,
-               favorites: bool = False) -> dict:
+               favorites: bool = False, extra_playlists: list[dict] | None = None) -> dict:
     caption = _with_queue([
         _header("🔴", "В эфире", station),
         "",
         f"📅 {day_line(day)}",
         _playlist_line(playlist),
+        _extra_playlists_line(extra_playlists),
         "✨ Плюс похожие треки, подобранные под плейлист" if mixed else None,
         "❤️ В финале — самые любимые треки слушателей" if favorites else None,
         "🎙 Ведущий открывает эфир",
@@ -231,6 +245,9 @@ def view_song(station: str, day: date, playlist: dict | None, item: dict, sectio
     if item.get("source") == "favorites":
         rank = item.get("rank")
         origin = "❤️ <i>Любимое слушателей" + (f" · №{rank} по лайкам" if rank else "") + "</i>"
+    elif item.get("source") == "extra":
+        name = item.get("playlist_name") or (section or {}).get("subtitle") or ""
+        origin = f"🎶 <i>Доп. плейлист «{esc(cut(name, 60))}»</i>" if name else "🎶 <i>Доп. плейлист</i>"
     elif item.get("source") == "related":
         seeds = (section or {}).get("seeds") or []
         origin = "✨ <i>Похожий трек" + (f" · в духе: {esc(announce.join_names(seeds))}" if seeds else "") + "</i>"

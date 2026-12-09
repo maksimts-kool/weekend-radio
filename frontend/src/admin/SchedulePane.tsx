@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  Box, Button, Card, Checkbox, Divider, Group, NumberInput, Select, SimpleGrid, Stack, Switch, Text, TextInput, Title,
+  Anchor, Box, Button, Card, Checkbox, Divider, Group, NumberInput, Select, SimpleGrid, Stack, Switch, Text, TextInput, Title,
 } from "@mantine/core";
 import { api, DAY_LABEL, DAYS, type DayConfig, type DayName } from "../api";
 import { dayMonthOf, timeOf } from "../format";
@@ -19,7 +19,8 @@ export function SchedulePane() {
       </PaneHeader>
       <Text size="sm" c="dimmed" mt={-8}>
         Shorter playlists are filled with related songs: the show alternates playlist and related sections of even
-        length. Sections sets how many of each.
+        length. Sections sets how many of each. Manage extra playlists per day on{" "}
+        <Anchor href="#extras" size="sm">Additional playlists</Anchor>.
       </Text>
       <Box style={{
         display: "grid",
@@ -43,6 +44,7 @@ function DayCard({ day }: { day: DayName }) {
   const set = <K extends keyof DayConfig>(k: K, v: DayConfig[K]) => setForm((f) => ({ ...f, [k]: v }));
   const dirty = JSON.stringify(form) !== savedKey;
   const res = state.resolved[day];
+  const extras = saved.extra_playlists ?? [];
   const next = state.now.schedule.find((s) => s.day === day)?.next_start;
 
   const save = async () => {
@@ -66,7 +68,11 @@ function DayCard({ day }: { day: DayName }) {
             <Text size="sm" ff="monospace">{form.enabled && next ? `${dayMonthOf(next)} · ${timeOf(next)}` : "No show scheduled"}</Text>
           </Group>
           {res ? (
-            <Pills items={[[day, res.name || "Playlist"], ["time", res.period_label]]} />
+            <Pills items={[
+              [day, res.name || "Playlist"],
+              ["time", res.period_label],
+              ...extras.map((ep): ["time", string] => ["time", `+ ${ep.name || "Extra"} (${ep.share_pct}%)`]),
+            ]} />
           ) : (
             <Text size="sm" c="dimmed">No playlist yet. Add one on the Playlists page.</Text>
           )}

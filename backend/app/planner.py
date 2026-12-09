@@ -171,21 +171,69 @@ def pick_rotation(
     return [items[i] for i in sorted(chosen)]
 
 
+def extra_budgets(
+    shares: Sequence[float],
+    total_target: float,
+    main_target: float,
+    max_main_fraction: float = 0.9,
+) -> tuple[list[float], bool]:
+    """Target duration in seconds for each additional playlist.
+
+    Each share is a percentage of ``total_target``. When their combined duration would exceed
+    ``max_main_fraction`` of ``main_target`` (the room left after favorites), all budgets are
+    scaled down proportionally so the primary playlist still keeps room.
+    Returns ``(budgets_seconds, was_scaled)``.
+    """
+    raw = [max(0.0, float(s)) / 100.0 * total_target for s in shares]
+    total_extra = sum(raw)
+    cap = max(0.0, main_target * max_main_fraction)
+    if total_extra > cap > 0:
+        factor = cap / total_extra
+        return [b * factor for b in raw], True
+    if cap == 0 and total_extra > 0:
+        return [0.0 for _ in raw], True
+    return raw, False
+
+
+def distribute_chunks(chunks: Sequence[list[Track]], n: int) -> list[list[Track] | None]:
+    """Place ``len(chunks)`` chunks evenly across ``n`` show sections.
+
+    When there are fewer chunks than sections (e.g. a short test show), slots without a chunk
+    are ``None`` so the extra playlist is still spaced evenly across the show.
+    """
+    n = max(1, int(n))
+    m = len(chunks)
+    if m == 0:
+        return [None] * n
+    if m >= n:
+        return [list(c) for c in chunks[:n]]
+    out: list[list[Track] | None] = [None] * n
+    if m == 1:
+        out[n // 2] = list(chunks[0])
+        return out
+    for j in range(m):
+        pos = round(j * (n - 1) / (m - 1))
+        out[pos] = list(chunks[j])
+    return out
+
+
 def section_plan(
     playlist_total: float,
     playlist_count: int,
     target: float,
     sections: int,
     announcement_estimate: float = 15.0,
+    extra_total: float = 0.0,
+    extra_blocks: int = 0,
 ) -> dict:
     """Decide the shape of a show.
 
     Returns ``{"mode": "mixed"|"playlist_only", "n": sections, "related_total": s, "related_per_section": s}``.
     """
     n = max(1, min(int(sections), max(1, playlist_count)))
-    # intro + outro + one announcement before every section except the first
-    ann_mixed = announcement_estimate * (2 + (2 * n - 1))
-    related_total = target - playlist_total - ann_mixed
+    # intro + outro + one announcement before every section except the first (+ one per extra block)
+    ann_mixed = announcement_estimate * (2 + (2 * n - 1) + max(0, int(extra_blocks)))
+    related_total = target - playlist_total - extra_total - ann_mixed
     if related_total < 120:  # less than ~2 songs to add: just play the playlist
         return {"mode": "playlist_only", "n": n, "related_total": 0.0, "related_per_section": 0.0}
     return {

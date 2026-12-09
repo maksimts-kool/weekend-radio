@@ -307,6 +307,7 @@ async def admin_state(request: Request) -> dict:
         "defaults": {"templates": db.DEFAULT_TEMPLATES, "jingles": db.DEFAULT_JINGLES},
         "favorites": await favorites.ranking(settings, now, 100),
         "days": days,
+        "extra_playlists": await db.get_extra_playlists(),
         "resolved": resolved,
         "library": library,
         "periods": [{"key": k, "label": rotation.label(k)} for k in rotation.all_keys_around(now.date())],
@@ -429,6 +430,64 @@ async def put_day(day: str, request: Request) -> dict:
                 raise HTTPException(400, str(exc))
             url, name = f"https://music.youtube.com/playlist?list={pl['id']}", pl["name"]
         patch["playlist_url"], patch["playlist_name"] = url, name
+    if "extra_playlists" in data:
+        raw_extras = data["extra_playlists"]
+        if not isinstance(raw_extras, list):
+            raise HTTPException(400, "Additional playlists must be a list")
+        if len(raw_extras) > 8:
+            raise HTTPException(400, "At most 8 additional playlists per day")
+        existing_day = (await db.get_days())[day]
+        existing_by_id = {
+            ep.get("playlist_id"): ep
+            for ep in (existing_day.get("extra_playlists") or [])
+            if isinstance(ep, dict) and ep.get("playlist_id")
+        }
+        normalized: list[dict] = []
+        seen_ids: set[str] = set()
+        for item in raw_extras:
+            if not isinstance(item, dict):
+                raise HTTPException(400, "Each additional playlist must be an object")
+            raw_url = str(item.get("url") or "").strip()
+            if not raw_url:
+                raise HTTPException(400, "Additional playlist link cannot be empty")
+            share_pct = _int(item.get("share_pct", 20), 1, 90, "Playlist share")
+            try:
+                pid = youtube.parse_playlist_id(raw_url)
+            except youtube.PlaylistError as exc:
+                raise HTTPException(400, str(exc))
+            if pid in seen_ids:
+                raise HTTPException(400, "Duplicate additional playlist")
+            seen_ids.add(pid)
+            canon_url = f"https://music.youtube.com/playlist?list={pid}"
+            cached = existing_by_id.get(pid)
+            if cached and cached.get("name") and not item.get("refresh"):
+                entry = {
+                    "url": canon_url,
+                    "playlist_id": pid,
+                    "name": cached["name"],
+                    "thumbnail": cached.get("thumbnail", ""),
+                    "track_count": int(cached.get("track_count") or 0),
+                    "duration": int(cached.get("duration") or 0),
+                    "share_pct": share_pct,
+                }
+            else:
+                try:
+                    pl = await youtube.fetch_playlist(raw_url)
+                except youtube.PlaylistError as exc:
+                    raise HTTPException(400, str(exc))
+                entry = {
+                    "url": f"https://music.youtube.com/playlist?list={pl['id']}",
+                    "playlist_id": pl["id"],
+                    "name": pl["name"],
+                    "thumbnail": pl["thumbnail"],
+                    "track_count": len(pl["tracks"]),
+                    "duration": round(pl["duration"]),
+                    "share_pct": share_pct,
+                }
+            normalized.append(entry)
+        if sum(ep["share_pct"] for ep in normalized) > 90:
+            raise HTTPException(400, "Additional playlists can take at most 90% of the show in total")
+        patch["extra_playlists"] = normalized
     saved = await db.save_day(day, patch)
     await station.sync()
     await station.publish()
@@ -459,6 +518,137 @@ async def _library_entry(period: str, url: str) -> dict:
     await db.save_library_entry(entry)
     await station.publish()
     return entry
+
+
+def _parse_extra_days(raw_days, default_share: int = 20) -> dict[str, dict]:
+    out = {d: {"enabled": False, "share_pct": default_share} for d in DAY_NAMES}
+    if isinstance(raw_days, list):
+        for d in raw_days:
+            if d in out:
+                out[d]["enabled"] = True
+        return out
+    if isinstance(raw_days, dict):
+        for d in DAY_NAMES:
+            dc = raw_days.get(d)
+            if isinstance(dc, dict):
+                out[d] = {
+                    "enabled": bool(dc.get("enabled", False)),
+                    "share_pct": _int(dc.get("share_pct", default_share), 1, 90, f"{d.title()} share"),
+                }
+            elif isinstance(dc, bool):
+                out[d] = {"enabled": dc, "share_pct": default_share}
+    return out
+
+
+def _validate_extra_totals(items: list[dict]) -> None:
+    for d in DAY_NAMES:
+        total = sum(int(e["days"][d]["share_pct"]) for e in items if e["days"][d]["enabled"])
+        if total > 90:
+            raise HTTPException(400, f"{d.title()} additional playlists total {total}% (max 90%)")
+        count = sum(1 for e in items if e["days"][d]["enabled"])
+        if count > 8:
+            raise HTTPException(400, f"At most 8 additional playlists on {d.title()}")
+
+
+@app.post("/api/admin/extra-playlists", dependencies=[Depends(require_admin)])
+async def add_extra_playlist(request: Request) -> dict:
+    data = await body(request)
+    url = str(data.get("url") or "").strip()
+    if not url:
+        raise HTTPException(400, "Paste a YouTube Music playlist link first")
+    default_share = _int(data.get("share_pct", 20), 1, 90, "Share")
+    days_cfg = _parse_extra_days(data.get("days"), default_share)
+    try:
+        pl = await youtube.fetch_playlist(url)
+    except youtube.PlaylistError as exc:
+        raise HTTPException(400, str(exc))
+    items = await db.get_extra_playlists()
+    if any(e["playlist_id"] == pl["id"] for e in items):
+        raise HTTPException(400, "That playlist is already in Additional playlists")
+    entry = {
+        "playlist_id": pl["id"],
+        "url": f"https://music.youtube.com/playlist?list={pl['id']}",
+        "name": pl["name"],
+        "thumbnail": pl["thumbnail"],
+        "track_count": len(pl["tracks"]),
+        "duration": round(pl["duration"]),
+        "days": days_cfg,
+    }
+    updated = [*items, entry]
+    _validate_extra_totals(updated)
+    saved = await db.save_extra_playlists(updated)
+    await station.publish()
+    return {"entry": entry, "extra_playlists": saved}
+
+
+@app.put("/api/admin/extra-playlists/{playlist_id}", dependencies=[Depends(require_admin)])
+async def update_extra_playlist(playlist_id: str, request: Request) -> dict:
+    data = await body(request)
+    items = await db.get_extra_playlists()
+    idx = next((i for i, e in enumerate(items) if e["playlist_id"] == playlist_id), None)
+    if idx is None:
+        raise HTTPException(404, "Additional playlist not found")
+    cur = items[idx]
+    days_cfg = _parse_extra_days(data.get("days", cur["days"]))
+    updated = [e if i != idx else {**cur, "days": days_cfg} for i, e in enumerate(items)]
+    _validate_extra_totals(updated)
+    saved = await db.save_extra_playlists(updated)
+    await station.publish()
+    return {"entry": saved[idx], "extra_playlists": saved}
+
+
+@app.post("/api/admin/extra-playlists/{playlist_id}/refresh", dependencies=[Depends(require_admin)])
+async def refresh_extra_playlist(playlist_id: str) -> dict:
+    items = await db.get_extra_playlists()
+    idx = next((i for i, e in enumerate(items) if e["playlist_id"] == playlist_id), None)
+    if idx is None:
+        raise HTTPException(404, "Additional playlist not found")
+    cur = items[idx]
+    try:
+        pl = await youtube.fetch_playlist(cur["url"])
+    except youtube.PlaylistError as exc:
+        raise HTTPException(400, str(exc))
+    refreshed = {
+        **cur,
+        "url": f"https://music.youtube.com/playlist?list={pl['id']}",
+        "name": pl["name"],
+        "thumbnail": pl["thumbnail"],
+        "track_count": len(pl["tracks"]),
+        "duration": round(pl["duration"]),
+    }
+    updated = [e if i != idx else refreshed for i, e in enumerate(items)]
+    saved = await db.save_extra_playlists(updated)
+    await station.publish()
+    return {"entry": saved[idx], "extra_playlists": saved}
+
+
+@app.delete("/api/admin/extra-playlists/{playlist_id}", dependencies=[Depends(require_admin)])
+async def delete_extra_playlist(playlist_id: str) -> dict:
+    items = await db.get_extra_playlists()
+    updated = [e for e in items if e["playlist_id"] != playlist_id]
+    saved = await db.save_extra_playlists(updated)
+    await station.publish()
+    return {"extra_playlists": saved}
+
+
+@app.post("/api/admin/playlists/inspect", dependencies=[Depends(require_admin)])
+async def inspect_playlist(request: Request) -> dict:
+    """Read a YouTube Music playlist link to preview its name, track count and length."""
+    url = str((await body(request)).get("url") or "").strip()
+    if not url:
+        raise HTTPException(400, "Paste a YouTube Music playlist link first")
+    try:
+        pl = await youtube.fetch_playlist(url)
+    except youtube.PlaylistError as exc:
+        raise HTTPException(400, str(exc))
+    return {
+        "url": f"https://music.youtube.com/playlist?list={pl['id']}",
+        "playlist_id": pl["id"],
+        "name": pl["name"],
+        "thumbnail": pl["thumbnail"],
+        "track_count": len(pl["tracks"]),
+        "duration": round(pl["duration"]),
+    }
 
 
 @app.post("/api/admin/library", dependencies=[Depends(require_admin)])

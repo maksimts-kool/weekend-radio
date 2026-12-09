@@ -1,0 +1,285 @@
+import asyncio
+from pathlib import Path
+
+from app import config, db, showbuilder, youtube
+
+
+def _make_playlist(pid: str, name: str, n: int, dur: float = 200.0, prefix: str = "m"):
+    tracks = [
+        {
+            "video_id": f"{prefix}_{i:02d}",
+            "title": f"Song {prefix} {i}",
+            "artist": f"Artist {prefix} {i}",
+            "duration": dur,
+            "thumbnail": f"https://img/{prefix}_{i}.jpg",
+            "source": "playlist",
+        }
+        for i in range(n)
+    ]
+    return {
+        "id": pid,
+        "name": name,
+        "author": "Tester",
+        "thumbnail": f"https://img/{pid}.jpg",
+        "tracks": tracks,
+        "skipped": 0,
+        "duration": sum(t["duration"] for t in tracks),
+    }
+
+
+def test_parse_youtube_music_playlist_with_si_and_drli():
+    url = "https://music.youtube.com/playlist?list=PLQ7MgQYf2vq0&si=w4-KXAIbcoXEEAfg&drli=1"
+    assert youtube.parse_playlist_id(url) == "PLQ7MgQYf2vq0"
+
+
+def test_build_show_mixes_additional_playlists_evenly(monkeypatch):
+    main_pl = _make_playlist("PLmain0000001", "Main Nov-Dec", 40, dur=200.0, prefix="main")
+    extra_pl = _make_playlist("PLQ7MgQYf2vq0", "Bonus Vibes", 20, dur=200.0, prefix="extra")
+    # Overlap one song between main and extra to verify deduplication.
+    extra_pl["tracks"][0]["video_id"] = main_pl["tracks"][0]["video_id"]
+    extra_pl["tracks"][0]["title"] = main_pl["tracks"][0]["title"]
+    extra_pl["tracks"][0]["artist"] = main_pl["tracks"][0]["artist"]
+
+    async def fake_fetch(url_or_id: str):
+        pid = youtube.parse_playlist_id(url_or_id)
+        if pid == main_pl["id"]:
+            return main_pl
+        if pid == extra_pl["id"]:
+            return extra_pl
+        raise youtube.PlaylistError(f"Unknown {pid}")
+
+    async def fake_update_show(show_id, **fields):
+        return None
+
+    async def fake_last_played(video_ids):
+        return {}
+
+    async def fake_ensure_track(video_id):
+        return config.AUDIO_DIR / f"{video_id}.opus", 200.0
+
+    async def fake_render_announcement(text, settings):
+        return config.TTS_DIR / "ann.opus", 10.0
+
+    async def fake_render_jingle(text, settings, seed=1, music=None):
+        return config.TTS_DIR / "jingle.opus", 5.0
+
+    monkeypatch.setattr(showbuilder.youtube, "fetch_playlist", fake_fetch)
+    monkeypatch.setattr(showbuilder.db, "update_show", fake_update_show)
+    monkeypatch.setattr(showbuilder.db, "last_played", fake_last_played)
+    monkeypatch.setattr(showbuilder, "ensure_track", fake_ensure_track)
+    monkeypatch.setattr(showbuilder.tts, "render_announcement", fake_render_announcement)
+    monkeypatch.setattr(showbuilder.tts, "render_jingle", fake_render_jingle)
+    monkeypatch.setattr(showbuilder.tts, "custom_jingles", lambda: [])
+
+    show = {
+        "id": "2026-12-11-friday",
+        "day": "friday",
+        "scheduled_start": "2026-12-11T20:00:00+02:00",
+        "duration_min": 120,
+    }
+    day_cfg = {
+        **db.DEFAULT_DAY,
+        "source": "fixed",
+        "playlist_url": f"https://music.youtube.com/playlist?list={main_pl['id']}",
+        "sections": 3,
+        "favorites_min": 0,
+        "extra_playlists": [
+            {
+                "url": "https://music.youtube.com/playlist?list=PLQ7MgQYf2vq0&si=w4-KXAIbcoXEEAfg&drli=1",
+                "playlist_id": "PLQ7MgQYf2vq0",
+                "name": "Bonus Vibes",
+                "share_pct": 25,
+            }
+        ],
+    }
+    settings = {
+        **db.DEFAULT_SETTINGS,
+        "jingle_every": 0,
+        "related_listenbrainz": False,
+        "related_deezer": False,
+        "related_youtube_mix": "off",
+    }
+    days_cfg = {**db.DEFAULT_DAYS, "friday": day_cfg}
+
+    tl = asyncio.run(showbuilder.build_show(show, day_cfg, settings, days_cfg, [], lambda *a: None))
+
+    # 3 main sections alternating with 3 extra sections.
+    assert [s["kind"] for s in tl["sections"]] == ["playlist", "extra", "playlist", "extra", "playlist", "extra"]
+    assert len(tl["extra_playlists"]) == 1
+    assert tl["extra_playlists"][0]["name"] == "Bonus Vibes"
+    assert tl["extra_playlists"][0]["share_pct"] == 25
+
+    # Extra playlist took ~25% of 120 min (1800s +/- one track).
+    extra_dur = tl["extra_playlists"][0]["duration"]
+    assert 1500 <= extra_dur <= 2100
+
+    # Total show duration is close to 120 min (7200s).
+    assert 6800 <= tl["total"] <= 7600
+
+    # No duplicate video_ids anywhere in the show.
+    track_items = [it for it in tl["items"] if it["type"] == "track"]
+    vids = [it["video_id"] for it in track_items]
+    assert len(vids) == len(set(vids))
+
+    # Extra tracks carry source='extra' and playlist_name, and announcements mention Bonus Vibes.
+    extra_tracks = [it for it in track_items if it["source"] == "extra"]
+    assert extra_tracks and all(it["playlist_name"] == "Bonus Vibes" for it in extra_tracks)
+    ann_texts = [it["text"] for it in tl["items"] if it["type"] == "announcement"]
+    assert any("Bonus Vibes" in t for t in ann_texts)
+
+
+def test_admin_api_inspect_and_save_extra_playlists(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import main as web
+
+    fetches: list[str] = []
+    stored_days = {k: dict(v) for k, v in db.DEFAULT_DAYS.items()}
+
+    async def fake_fetch(url_or_id: str):
+        fetches.append(url_or_id)
+        pid = youtube.parse_playlist_id(url_or_id)
+        if pid == "PLQ7MgQYf2vq0":
+            return _make_playlist(pid, "Bonus Vibes", 12, dur=180.0, prefix="b")
+        if pid == "PLsecond00000":
+            return _make_playlist(pid, "Second Mix", 8, dur=200.0, prefix="s")
+        raise youtube.PlaylistError("Not found")
+
+    async def fake_get_days():
+        return {k: dict(v) for k, v in stored_days.items()}
+
+    async def fake_save_day(name: str, patch: dict):
+        stored_days[name].update({k: v for k, v in patch.items() if k in db.DEFAULT_DAY})
+        return dict(stored_days[name])
+
+    async def noop():
+        return None
+
+    monkeypatch.setattr(web.youtube, "fetch_playlist", fake_fetch)
+    monkeypatch.setattr(web.db, "get_days", fake_get_days)
+    monkeypatch.setattr(web.db, "save_day", fake_save_day)
+    monkeypatch.setattr(web.station, "sync", noop)
+    monkeypatch.setattr(web.station, "publish", noop)
+    monkeypatch.setattr(web.auth, "is_admin", lambda s, h: True)
+
+    client = TestClient(web.app)
+    url = "https://music.youtube.com/playlist?list=PLQ7MgQYf2vq0&si=w4-KXAIbcoXEEAfg&drli=1"
+
+    # 1. Inspect endpoint resolves the YouTube Music playlist link cleanly.
+    r = client.post("/api/admin/playlists/inspect", json={"url": url})
+    assert r.status_code == 200
+    info = r.json()
+    assert info["playlist_id"] == "PLQ7MgQYf2vq0"
+    assert info["name"] == "Bonus Vibes"
+    assert info["track_count"] == 12
+    assert info["url"] == "https://music.youtube.com/playlist?list=PLQ7MgQYf2vq0"
+
+    # 2. Save an additional playlist on Friday.
+    r = client.put("/api/admin/days/friday", json={
+        "extra_playlists": [{"url": url, "share_pct": 25}],
+    })
+    assert r.status_code == 200
+    saved = r.json()
+    assert len(saved["extra_playlists"]) == 1
+    assert saved["extra_playlists"][0]["playlist_id"] == "PLQ7MgQYf2vq0"
+    assert saved["extra_playlists"][0]["share_pct"] == 25
+
+    # 3. Updating only share_pct reuses cached playlist metadata without re-fetching YouTube.
+    fetches_before = len(fetches)
+    r = client.put("/api/admin/days/friday", json={
+        "extra_playlists": [{"url": url, "share_pct": 35}],
+    })
+    assert r.status_code == 200
+    assert r.json()["extra_playlists"][0]["share_pct"] == 35
+    assert len(fetches) == fetches_before
+
+    # 4. Rejects duplicate playlists and total > 90%.
+    r = client.put("/api/admin/days/friday", json={
+        "extra_playlists": [{"url": url, "share_pct": 20}, {"url": "PLQ7MgQYf2vq0", "share_pct": 20}],
+    })
+    assert r.status_code == 400
+    r = client.put("/api/admin/days/friday", json={
+        "extra_playlists": [{"url": url, "share_pct": 50}, {"url": "PLsecond00000", "share_pct": 45}],
+    })
+    assert r.status_code == 400
+
+
+def test_playlist_centric_extra_endpoints_and_day_projection(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import main as web
+
+    kv_store: dict = {"days": {k: dict(v) for k, v in db.DEFAULT_DAYS.items()}}
+
+    async def fake_kv_get(key: str, default=None):
+        return kv_store.get(key, default)
+
+    async def fake_kv_set(key: str, value):
+        kv_store[key] = value
+
+    async def fake_fetch(url_or_id: str):
+        pid = youtube.parse_playlist_id(url_or_id)
+        if pid == "PLQ7MgQYf2vq0":
+            return _make_playlist(pid, "Bonus Vibes", 14, dur=180.0, prefix="b")
+        if pid == "PLsecond00000":
+            return _make_playlist(pid, "Second Mix", 8, dur=200.0, prefix="s")
+        raise youtube.PlaylistError("Not found")
+
+    async def noop():
+        return None
+
+    monkeypatch.setattr(db, "kv_get", fake_kv_get)
+    monkeypatch.setattr(db, "kv_set", fake_kv_set)
+    monkeypatch.setattr(web.youtube, "fetch_playlist", fake_fetch)
+    monkeypatch.setattr(web.station, "publish", noop)
+    monkeypatch.setattr(web.auth, "is_admin", lambda s, h: True)
+
+    client = TestClient(web.app)
+    url = "https://music.youtube.com/playlist?list=PLQ7MgQYf2vq0&si=w4-KXAIbcoXEEAfg&drli=1"
+
+    # Add playlist assigned to Friday + Sunday at 25%.
+    r = client.post("/api/admin/extra-playlists", json={"url": url, "share_pct": 25, "days": ["friday", "sunday"]})
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["extra_playlists"]) == 1
+    assert body["entry"]["playlist_id"] == "PLQ7MgQYf2vq0"
+    assert body["entry"]["days"]["friday"] == {"enabled": True, "share_pct": 25}
+    assert body["entry"]["days"]["saturday"]["enabled"] is False
+    assert body["entry"]["days"]["sunday"] == {"enabled": True, "share_pct": 25}
+    # Projected into days schedule automatically.
+    assert len(kv_store["days"]["friday"]["extra_playlists"]) == 1
+    assert len(kv_store["days"]["saturday"]["extra_playlists"]) == 0
+    assert len(kv_store["days"]["sunday"]["extra_playlists"]) == 1
+
+    # Duplicate playlist rejected.
+    r = client.post("/api/admin/extra-playlists", json={"url": url, "share_pct": 20, "days": ["saturday"]})
+    assert r.status_code == 400
+
+    # Turn off all days: playlist stays saved in extra_playlists, removed from days projection.
+    r = client.put("/api/admin/extra-playlists/PLQ7MgQYf2vq0", json={
+        "days": {
+            "friday": {"enabled": False, "share_pct": 25},
+            "saturday": {"enabled": False, "share_pct": 20},
+            "sunday": {"enabled": False, "share_pct": 15},
+        }
+    })
+    assert r.status_code == 200
+    assert len(r.json()["extra_playlists"]) == 1
+    assert all(len(kv_store["days"][d]["extra_playlists"]) == 0 for d in ("friday", "saturday", "sunday"))
+
+    # Re-enable on Friday at 60%, then verify adding another playlist at 40% on Friday is rejected (> 90%).
+    r = client.put("/api/admin/extra-playlists/PLQ7MgQYf2vq0", json={
+        "days": {"friday": {"enabled": True, "share_pct": 60}},
+    })
+    assert r.status_code == 200
+    r = client.post("/api/admin/extra-playlists", json={"url": "PLsecond00000", "share_pct": 40, "days": ["friday"]})
+    assert r.status_code == 400
+
+    # Refresh and delete.
+    r = client.post("/api/admin/extra-playlists/PLQ7MgQYf2vq0/refresh")
+    assert r.status_code == 200 and r.json()["entry"]["track_count"] == 14
+    r = client.delete("/api/admin/extra-playlists/PLQ7MgQYf2vq0")
+    assert r.status_code == 200 and r.json()["extra_playlists"] == []
+    assert kv_store["days"]["friday"]["extra_playlists"] == []
+
+

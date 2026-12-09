@@ -23,6 +23,7 @@ OFFSET_WORDS = {0: "the current two-month period", 1: "the previous period", 2: 
 ANNOUNCEMENT_TITLES = {
     "intro": "Добро пожаловать в эфир",
     "playlist": "Снова плейлист",
+    "extra": "Дополнительный плейлист",
     "related": "Дальше: похожие треки",
     "break": "Вы слушаете нас",
     "favorites": "Любимое слушателей",
@@ -61,6 +62,8 @@ def track_item(t: dict, section: int) -> dict:
     item = {"type": "track", "section": section, "via": t.get("via", ""), **{k: t[k] for k in TRACK_KEYS}}
     if t.get("rank"):  # most favorited: place in tonight's countdown and likes when picked
         item.update(rank=t["rank"], likes=t.get("likes", 0))
+    if t.get("playlist_name"):  # additional playlist name
+        item["playlist_name"] = t["playlist_name"]
     return item
 
 
@@ -192,16 +195,107 @@ async def build_show(
             warnings.append("No most favorited section: not enough liked songs are ready (see Favorites).")
     fav_ids = {t["video_id"] for t in fav_tracks}
     fav_keys = {planner.norm_key(t) for t in fav_tracks}
-    tracks = [t for t in pl["tracks"] if t["video_id"] not in fav_ids and planner.norm_key(t) not in fav_keys]
+    # What is left for the main playlist, additional playlists, and related songs.
+    main_target = target - (planner.total_duration(fav_tracks) + 15.0 if fav_tracks else 0.0)
+
+    # 1c. Additional playlists: each takes a configured percentage of the show, rotated least
+    # recently aired first and split evenly across the show's sections.
+    extra_cfgs = [
+        ep for ep in (day_cfg.get("extra_playlists") or [])
+        if isinstance(ep, dict) and str(ep.get("url") or "").strip() and float(ep.get("share_pct") or 0) > 0
+    ]
+    extra_budgets, extra_scaled = planner.extra_budgets(
+        [float(ep["share_pct"]) for ep in extra_cfgs], target, main_target
+    )
+    if extra_scaled:
+        warnings.append("Additional playlist shares were scaled down to leave room for the main playlist and favorites.")
+    taken_ids = set(fav_ids)
+    taken_keys = set(fav_keys)
+    extra_all_ids: set[str] = set()
+    extra_all_keys: set[str] = set()
+    built_extras: list[dict] = []
+    for ep_i, (ep_cfg, ep_budget) in enumerate(zip(extra_cfgs, extra_budgets), start=1):
+        ep_label = ep_cfg.get("name") or ep_cfg["url"]
+        if ep_budget < 30:
+            warnings.append(f"Additional playlist '{ep_label}' skipped: show is too short for its share.")
+            continue
+        progress(f"Reading additional playlist ({ep_i}/{len(extra_cfgs)})", 0, 1)
+        try:
+            ep_pl = await youtube.fetch_playlist(ep_cfg["url"])
+        except youtube.PlaylistError as exc:
+            log.warning("Show %s: additional playlist '%s' failed: %s", show_id, ep_label, exc)
+            warnings.append(f"Additional playlist '{ep_label}' skipped: {exc}")
+            continue
+        ep_name = ep_pl["name"]
+        extra_all_ids |= {t["video_id"] for t in ep_pl["tracks"]}
+        extra_all_keys |= {planner.norm_key(t) for t in ep_pl["tracks"]}
+        ep_candidates = [
+            t for t in ep_pl["tracks"]
+            if t["video_id"] not in taken_ids and planner.norm_key(t) not in taken_keys
+        ]
+        if not ep_candidates:
+            warnings.append(f"Additional playlist '{ep_name}' has no playable tracks left for this show.")
+            continue
+        ep_rotating = planner.total_duration(ep_candidates) > ep_budget
+        ep_backlog: list[dict] = []
+        if ep_rotating:
+            ep_history = await db.last_played([t["video_id"] for t in ep_candidates])
+            ep_selected = planner.pick_rotation(ep_candidates, ep_budget, ep_history)
+            ep_chosen_ids = {t["video_id"] for t in ep_selected}
+            ep_backlog = sorted(
+                (t for t in ep_candidates if t["video_id"] not in ep_chosen_ids),
+                key=lambda t: ep_history.get(t["video_id"], 0.0),
+            )
+        else:
+            ep_selected = list(ep_candidates)
+            if planner.total_duration(ep_selected) < ep_budget - 120:
+                warnings.append(
+                    f"Additional playlist '{ep_name}' is {planner.total_duration(ep_selected) / 60:.0f} min "
+                    f"(requested {int(round(float(ep_cfg['share_pct'])))}% / {ep_budget / 60:.0f} min); playing all songs."
+                )
+        if day_cfg.get("shuffle"):
+            rng.shuffle(ep_selected)
+        ep_wanted = len(ep_selected)
+        ep_tracks = await _download_all(ep_selected, progress, f"Downloading {ep_name}", 0, max(1, ep_wanted))
+        while ep_rotating and ep_backlog and planner.total_duration(ep_tracks) < ep_budget - 120:
+            ep_tracks += await _download_all(
+                [ep_backlog.pop(0)], progress, f"Downloading {ep_name}", len(ep_tracks), max(1, ep_wanted)
+            )
+        if not ep_tracks:
+            warnings.append(f"None of the songs in additional playlist '{ep_name}' could be downloaded.")
+            continue
+        if ep_pl["skipped"]:
+            warnings.append(f"{ep_pl['skipped']} song(s) in '{ep_name}' are private or deleted on YouTube.")
+        ep_tracks = [{**t, "source": "extra", "playlist_name": ep_name} for t in ep_tracks]
+        taken_ids |= {t["video_id"] for t in ep_tracks}
+        taken_keys |= {planner.norm_key(t) for t in ep_tracks}
+        ep_dur = planner.total_duration(ep_tracks)
+        log.info("Show %s: additional playlist '%s' (%s%%) – %d of %d tracks, %.1f min",
+                 show_id, ep_name, ep_cfg["share_pct"], len(ep_tracks), len(ep_pl["tracks"]), ep_dur / 60)
+        built_extras.append({
+            "id": ep_pl["id"],
+            "name": ep_name,
+            "thumbnail": ep_pl["thumbnail"],
+            "share_pct": int(round(float(ep_cfg["share_pct"]))),
+            "tracks": ep_tracks,
+            "total_tracks": len(ep_pl["tracks"]),
+            "duration": ep_dur,
+            "rotating": ep_rotating,
+        })
+
+    tracks = [t for t in pl["tracks"] if t["video_id"] not in taken_ids and planner.norm_key(t) not in taken_keys]
+    if not tracks:  # main playlist completely overlapped favorites/extras: keep non-favorites
+        tracks = [t for t in pl["tracks"] if t["video_id"] not in fav_ids and planner.norm_key(t) not in fav_keys]
     if not tracks:  # the playlist is nothing but favorites: play it as the playlist
         fav_tracks, fav_ids, fav_keys = [], set(), set()
         tracks = list(pl["tracks"])
-    # What is left for the playlist and related songs.
-    main_target = target - (planner.total_duration(fav_tracks) + 15.0 if fav_tracks else 0.0)
+        main_target = target
 
+    extra_total = sum(ep["duration"] for ep in built_extras)
     sections_wanted = int(day_cfg.get("sections") or 3)
-    # Room for music if the playlist fills the whole show (intro, outro, station breaks).
-    music_room = main_target - 15.0 * (sections_wanted + 1)
+    extra_blocks_est = sum(min(sections_wanted, len(ep["tracks"])) for ep in built_extras)
+    # Room for main-playlist music if the playlists fill the whole show (intro, outro, station breaks).
+    music_room = max(60.0, main_target - extra_total - 15.0 * (sections_wanted + 1 + extra_blocks_est))
     rotating = day_cfg.get("long_playlist", "rotate") == "rotate" and planner.total_duration(tracks) > music_room
     backlog: list[dict] = []
     if rotating:
@@ -238,17 +332,21 @@ async def build_show(
         )
 
     playlist_total = planner.total_duration(tracks)
-    shape = planner.section_plan(playlist_total, len(tracks), main_target, int(day_cfg.get("sections") or 3))
+    chunks = planner.split_even(tracks, sections_wanted)
+    n = len(chunks)
+    for ep in built_extras:
+        ep["chunks"] = planner.distribute_chunks(planner.split_even(ep["tracks"], n), n)
+    extra_blocks = sum(1 for ep in built_extras for ch in ep["chunks"] if ch)
+    shape = planner.section_plan(
+        playlist_total, len(tracks), main_target, n, extra_total=extra_total, extra_blocks=extra_blocks
+    )
     if shape["mode"] == "mixed" and not recommend.any_enabled(settings):
         warnings.append("Related songs are turned off in Settings: the show will be shorter than planned.")
         shape = {**shape, "mode": "playlist_only", "related_total": 0.0, "related_per_section": 0.0}
-    n = shape["n"]
-    chunks = planner.split_even(tracks, n)
-    n = len(chunks)
 
     # 3. Related songs per section ----------------------------------------------------
-    used = {planner.norm_key(t) for t in pl["tracks"]} | fav_keys
-    used_ids = {t["video_id"] for t in pl["tracks"]} | fav_ids
+    used = {planner.norm_key(t) for t in pl["tracks"]} | fav_keys | extra_all_keys
+    used_ids = {t["video_id"] for t in pl["tracks"]} | fav_ids | extra_all_ids
     related_sections: list[list[dict]] = []
     leftovers: list[dict] = []
     if shape["mode"] == "mixed":
@@ -283,6 +381,13 @@ async def build_show(
     spoken_station = settings.get("station_spoken") or station  # as the announcer says it
     nxt = next_after(days_cfg, start + timedelta(minutes=int(show["duration_min"])))
     next_show = f"{announce.weekday_on(nxt.start)} {announce.spoken_time(nxt.start)}" if nxt else ""
+    extra_names = [ep["name"] for ep in built_extras if ep.get("name")]
+    if not extra_names:
+        plus_extra = ""
+    elif len(extra_names) == 1:
+        plus_extra = f" и «{extra_names[0]}»"
+    else:
+        plus_extra = ", " + ", ".join(f"«{nm}»" for nm in extra_names[:-1]) + f" и «{extra_names[-1]}»"
     base_vars = {
         "station": spoken_station,
         "tagline": settings.get("tagline", ""),
@@ -294,6 +399,7 @@ async def build_show(
         "playlist": pl["name"],
         "period": rotation.spoken(choice["period"]) if choice["period"] else pl["name"],
         "duration": announce.duration_words(show["duration_min"]),
+        "plus_extra": plus_extra,
         "plus_related": ", а также похожие треки, подобранные специально для вас" if has_related else "",
         "plus_favorites": ", а в финале — самые любимые треки слушателей" if fav_tracks else "",
         "next_show": next_show,
@@ -312,12 +418,28 @@ async def build_show(
     blocks: list[tuple[dict, list[dict], str]] = []  # (section meta, tracks, announcement kind)
     idx = 0
     for i, chunk in enumerate(chunks):
-        kind = "playlist" if has_related else "break"
+        kind = "playlist" if (has_related or built_extras) else "break"
         sections_meta.append(
             {"index": idx, "kind": "playlist", "title": "Из плейлиста", "subtitle": pl["name"], "seeds": []}
         )
         blocks.append((sections_meta[-1], chunk, "intro" if i == 0 else kind))
         idx += 1
+        for ep in built_extras:
+            ep_chunk = ep["chunks"][i]
+            if ep_chunk:
+                sections_meta.append(
+                    {
+                        "index": idx,
+                        "kind": "extra",
+                        "title": "Доп. плейлист",
+                        "subtitle": ep["name"],
+                        "playlist_id": ep["id"],
+                        "share_pct": ep["share_pct"],
+                        "seeds": [],
+                    }
+                )
+                blocks.append((sections_meta[-1], ep_chunk, "extra"))
+                idx += 1
         if has_related and related_sections[i]:
             rel_tracks = related_sections[i]
             seeds = rel_tracks[0].get("seeds", [])
@@ -332,7 +454,7 @@ async def build_show(
             )
             blocks.append((sections_meta[-1], rel_tracks, "related"))
             idx += 1
-    last_main_section = sections_meta[-1]["index"]
+    last_related_section = next((s["index"] for s in reversed(sections_meta) if s["kind"] == "related"), None)
     fav_block: tuple[dict, list[dict], str] | None = None
     if fav_tracks:
         sections_meta.append({"index": idx, "kind": "favorites", "title": "Любимое слушателей",
@@ -347,7 +469,8 @@ async def build_show(
     jingle_count = 0
     # Jingles ride on hooks of tonight's songs (a different song each time, never the one
     # just played or about to play), unless the generated backing is chosen in Settings.
-    hook_songs = list(tracks) if settings.get("jingle_music", "songs") == "songs" else []
+    all_playlist_tracks = list(tracks) + [t for ep in built_extras for t in ep["tracks"]]
+    hook_songs = all_playlist_tracks if settings.get("jingle_music", "songs") == "songs" else []
     rng.shuffle(hook_songs)
 
     def pick_hook_song(avoid: set[str]) -> Path | None:
@@ -382,8 +505,8 @@ async def build_show(
     async def add_block(out: list[dict], n_done: int, meta: dict, sec_tracks: list[dict], kind: str) -> None:
         """The section's announcement, its songs, and a station ID every few songs."""
         values = {**base_vars, **first_vars(sec_tracks), "seeds": announce.join_names(meta["seeds"]),
-                  "section_number": meta["index"] + 1}
-        text = announce.render(templates[kind], values, f"{show_id}:{kind}:{meta['index']}")
+                  "extra_playlist": meta.get("subtitle", ""), "section_number": meta["index"] + 1}
+        text = announce.render(templates.get(kind, ""), values, f"{show_id}:{kind}:{meta['index']}")
         progress("Recording announcements", n_done, announcement_count)
         if text:
             path, dur = await tts.render_announcement(text, settings)
@@ -423,8 +546,8 @@ async def build_show(
     def total_now() -> float:
         return planner.total_duration(items) + planner.total_duration(fav_items) + (outro["duration"] if outro else 0)
 
-    if has_related:
-        last_sec = last_main_section
+    if has_related and last_related_section is not None:
+        last_sec = last_related_section
         # too short: add best-fitting spare songs to the end
         spare = [t for t in leftovers if planner.norm_key(t) not in used]
         while target - total_now() > 75 and spare:
@@ -434,7 +557,9 @@ async def build_show(
             used.add(planner.norm_key(cand))
             got = await _download_all([cand], progress, "Topping up", 0, 1)
             for t in got:
-                items.append(track_item(t, last_sec))
+                own_idx = [i for i, it in enumerate(items) if it["section"] == last_sec]
+                pos = own_idx[-1] + 1 if own_idx else len(items)
+                items.insert(pos, track_item(t, last_sec))
         # too long: drop songs from the end of the last related section (keep its first song)
         while True:
             own = [i for i, it in enumerate(items) if it["section"] == last_sec and it["type"] == "track"]
@@ -461,6 +586,19 @@ async def build_show(
         "playlist": {k: pl[k] for k in ("id", "name", "author", "thumbnail")} | {
             "track_count": len(tracks), "total_tracks": len(pl["tracks"]), "duration": round(playlist_total, 1),
             "period": choice["period"], "period_label": choice["period_label"], "rotating": rotating},
+        "extra_playlists": [
+            {
+                "id": ep["id"],
+                "name": ep["name"],
+                "thumbnail": ep["thumbnail"],
+                "share_pct": ep["share_pct"],
+                "track_count": len(ep["tracks"]),
+                "total_tracks": ep["total_tracks"],
+                "duration": round(ep["duration"], 1),
+                "rotating": ep["rotating"],
+            }
+            for ep in built_extras
+        ],
         "favorites": len(fav_tracks),
         "target": target,
         "total": round(total, 2),

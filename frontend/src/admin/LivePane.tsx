@@ -72,7 +72,7 @@ function NowOnAir() {
             <Badge variant="light" color={color}>
               {isVoice ? "Announcement" : SECTION_LABEL[section?.kind ?? "playlist"]}{item.rank ? ` · #${item.rank}` : ""}
             </Badge>
-            {!isVoice && section?.kind === "related" && <Text size="sm" c="dimmed">{section.subtitle}</Text>}
+            {!isVoice && (section?.kind === "related" || section?.kind === "extra") && <Text size="sm" c="dimmed">{section.subtitle}</Text>}
           </Group>
           <Title order={3} mt={8} style={{ overflowWrap: "anywhere" }}>{isVoice ? "Voice" : item.title}</Title>
           <Text c="dimmed">{isVoice ? item.text : item.artist}</Text>
@@ -169,7 +169,11 @@ function AirNow() {
           </Flex>
           <Box mt="sm">
             {res ? (
-              <Pills items={[["time", res.name || "Playlist"], ["time", res.period_label]]} />
+              <Pills items={[
+                ["time", res.name || "Playlist"],
+                ["time", res.period_label],
+                ...(state.days[day].extra_playlists ?? []).map((ep): ["time", string] => ["time", `+ ${ep.name || "Extra"} (${ep.share_pct}%)`]),
+              ]} />
             ) : (
               <Text size="sm" c="dimmed">No playlist for {DAY_LABEL[day]} yet. Add one on the Playlists page.</Text>
             )}
@@ -212,7 +216,12 @@ function Upcoming() {
                 <Text fw={600} ff="monospace" w={{ sm: 190 }} style={{ flex: "none" }}>{dateTimeOf(u.start)}</Text>
                 <Box miw={0} style={{ flex: 1 }}>
                   {res ? (
-                    <Pills items={[[u.day, res.name || "Playlist"], ["time", res.period_label], ["time", minutes(u.duration_min * 60)]]} />
+                    <Pills items={[
+                      [u.day, res.name || "Playlist"],
+                      ["time", res.period_label],
+                      ...(state.days[u.day].extra_playlists ?? []).map((ep): ["time", string] => ["time", `+ ${ep.name || "Extra"} (${ep.share_pct}%)`]),
+                      ["time", minutes(u.duration_min * 60)],
+                    ]} />
                   ) : (
                     <Text size="sm" c="dimmed">No playlist yet</Text>
                   )}

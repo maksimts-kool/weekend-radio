@@ -324,8 +324,10 @@ class Station:
             return
         if await self.telegram.has_post(occ.show_id):
             return
+        days = await db.get_days()
         view = telegram.view_announce(await self._station_name(), occ.start, occ.duration_min,
-                                      await self._tg_playlist(occ.day, occ.start))
+                                      await self._tg_playlist(occ.day, occ.start),
+                                      days[occ.day].get("extra_playlists") or None)
         self.telegram.update(occ.show_id, view)
 
     async def _tg_cancelled(self, occ: Occurrence) -> None:
@@ -359,7 +361,7 @@ class Station:
             return None  # an announcement between songs: the last song's message stays
         up_next = [it for it in items[index + 1:] if it["type"] == "track"][:queue_size]
         return telegram.view_intro(station, day, playlist, up_next, timeline.get("mode") == "mixed",
-                                   bool(timeline.get("favorites")))
+                                   bool(timeline.get("favorites")), timeline.get("extra_playlists") or None)
 
     async def _tg_on_item(self, sid: str, item: dict) -> None:
         cfg = await telegram.get_config()
@@ -426,7 +428,9 @@ class Station:
         intro_i = next((i for i, it in enumerate(items) if it.get("kind") == "intro"), 0)
         tracks = [i for i, it in enumerate(items) if it["type"] == "track"]
         related = next((i for i in tracks if items[i].get("source") == "related"), None)
-        views = [telegram.view_announce(station, start, duration, playlist or tl.get("playlist"))]
+        occ_extras = (days[occ.day].get("extra_playlists") or []) if occ else []
+        views = [telegram.view_announce(station, start, duration, playlist or tl.get("playlist"),
+                                        occ_extras or tl.get("extra_playlists") or None)]
         for i in [intro_i] + tracks[:1] + ([related] if related is not None else []):
             v = self.tg_live_view(sid, tl, i, station, q)
             if v:
@@ -647,6 +651,10 @@ class Station:
                 "period_label": res["period_label"] if res else "",
                 "note": res["note"] if res else None,
                 "next_start": occ.start.isoformat() if (occ and cfg["enabled"]) else None,
+                "extra_playlists": [
+                    {"name": ep.get("name") or "Плейлист", "share_pct": int(ep.get("share_pct") or 0)}
+                    for ep in (cfg.get("extra_playlists") or [])
+                ],
             })
         return out
 
@@ -666,6 +674,10 @@ class Station:
             "playlist_name": res["name"] if res else None,
             "period": res["period"] if res else None,
             "period_label": res["period_label"] if res else None,
+            "extra_playlists": [
+                {"name": ep.get("name") or "Плейлист", "share_pct": int(ep.get("share_pct") or 0)}
+                for ep in (days[occ.day].get("extra_playlists") or [])
+            ],
         }
 
     async def now_payload(self) -> dict:
@@ -689,11 +701,12 @@ class Station:
 
             def public(it: dict) -> dict:
                 keys = ("type", "kind", "title", "artist", "duration", "thumbnail", "source", "section", "start", "text",
-                        "video_id", "rank")
+                        "video_id", "rank", "playlist_name")
                 return {k: it.get(k) for k in keys}
 
             payload["show"] = {
-                "id": b.show_id, "day": tl["day"], "playlist": tl["playlist"], "mode": tl["mode"],
+                "id": b.show_id, "day": tl["day"], "playlist": tl["playlist"],
+                "extra_playlists": tl.get("extra_playlists") or [], "mode": tl["mode"],
                 "started_at": b.show_started, "total": tl["total"], "sections": tl["sections"],
             }
             payload["now"] = {**public(items[idx]), "index": idx, "started_at": b.item_started}

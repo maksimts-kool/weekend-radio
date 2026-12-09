@@ -3,8 +3,8 @@ import {
   AppShell, Burger, Button, Center, Code, Group, Loader, NavLink, Paper, PasswordInput, Stack, Text, Title,
 } from "@mantine/core";
 import {
-  IconBrandTelegram, IconBroadcast, IconCalendarEvent, IconExternalLink, IconHeart, IconListDetails, IconLogout, IconPlaylist, IconSettings,
-  IconTerminal2, type Icon,
+  IconBrandTelegram, IconBroadcast, IconCalendarEvent, IconExternalLink, IconHeart, IconListDetails, IconLogout, IconPlaylist,
+  IconPlaylistAdd, IconSettings, IconTerminal2, type Icon,
 } from "@tabler/icons-react";
 import { useDisclosure, useMediaQuery } from "@mantine/hooks";
 import { ModalsProvider } from "@mantine/modals";
@@ -12,6 +12,7 @@ import { Notifications, notifications } from "@mantine/notifications";
 import "@mantine/notifications/styles.css";
 import { api, AuthError, type AdminState } from "../api";
 import { Ctx, type AdminCtx } from "./ctx";
+import { AdditionalPlaylistsPane } from "./AdditionalPlaylistsPane";
 import { FavoritesPane } from "./FavoritesPane";
 import { LivePane } from "./LivePane";
 import { LogPane } from "./LogPane";
@@ -26,6 +27,7 @@ import { ShowsPane } from "./ShowsPane";
 const PANES: readonly { id: string; label: string; icon: Icon; el: () => React.JSX.Element }[] = [
   { id: "live", label: "Live", icon: IconBroadcast, el: LivePane },
   { id: "playlists", label: "Playlists", icon: IconPlaylist, el: PlaylistsPane },
+  { id: "extras", label: "Additional playlists", icon: IconPlaylistAdd, el: AdditionalPlaylistsPane },
   { id: "schedule", label: "Schedule", icon: IconCalendarEvent, el: SchedulePane },
   { id: "shows", label: "Shows", icon: IconListDetails, el: ShowsPane },
   { id: "favorites", label: "Favorites", icon: IconHeart, el: FavoritesPane },

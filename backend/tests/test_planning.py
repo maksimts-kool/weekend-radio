@@ -83,6 +83,30 @@ def test_section_plan_modes():
     assert mixed["mode"] == "mixed" and mixed["n"] == 3
     assert 900 < mixed["related_total"] < 1100
     assert planner.section_plan(7150, 40, 7200, 3)["mode"] == "playlist_only"
+    # With an additional playlist filling 30 min (1800s) across 3 blocks, related shrinks accordingly.
+    with_extra = planner.section_plan(3600, 20, 7200, 3, extra_total=1800, extra_blocks=3)
+    assert with_extra["mode"] == "mixed" and 1600 < with_extra["related_total"] < 1700
+    full_extra = planner.section_plan(5400, 30, 7200, 3, extra_total=1800, extra_blocks=3)
+    assert full_extra["mode"] == "playlist_only"
+
+
+def test_extra_budgets_and_scaling():
+    budgets, scaled = planner.extra_budgets([20, 15], total_target=7200, main_target=6300)
+    assert not scaled
+    assert budgets == [1440.0, 1080.0]
+    # When favorites leave only 3600s and extra asks for 80% of 7200 (5760s), cap at 90% of main_target (3240s).
+    budgets, scaled = planner.extra_budgets([50, 30], total_target=7200, main_target=3600)
+    assert scaled
+    assert abs(sum(budgets) - 3240.0) < 1e-6
+    assert abs(budgets[0] / budgets[1] - 50 / 30) < 1e-6
+
+
+def test_distribute_chunks_spreads_evenly():
+    c = [[t] for t in tracks(3, prefix="e")]
+    assert planner.distribute_chunks(c, 3) == c
+    assert planner.distribute_chunks(c[:1], 3) == [None, c[0], None]
+    assert planner.distribute_chunks(c[:2], 3) == [c[0], None, c[1]]
+    assert planner.distribute_chunks([], 3) == [None, None, None]
 
 
 # ------------------------------------------------------------------ related fill

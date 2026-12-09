@@ -9,26 +9,71 @@ export interface Item {
   artist: string;
   duration: number;
   thumbnail?: string;
-  source?: "playlist" | "related" | "favorites";
+  source?: "playlist" | "extra" | "related" | "favorites";
   section: number;
   start: number;
   text?: string;
   video_id?: string;
   file?: string;
   via?: string;
+  /** Additional playlist name when source === "extra". */
+  playlist_name?: string;
   /** Most favorited: place by likes among tonight's favorites (1 = most liked). */
   rank?: number;
 }
 
 export interface Section {
   index: number;
-  kind: "playlist" | "related" | "favorites";
+  kind: "playlist" | "extra" | "related" | "favorites";
   title: string;
   subtitle: string;
   seeds: string[];
   start: number;
   duration: number;
   tracks: number;
+  playlist_id?: string;
+  share_pct?: number;
+}
+
+export interface ExtraPlaylistRef {
+  name: string;
+  share_pct: number;
+}
+
+export interface ExtraPlaylistDaySlot {
+  enabled: boolean;
+  share_pct: number;
+}
+
+export interface ExtraPlaylistRecord {
+  playlist_id: string;
+  url: string;
+  name: string;
+  thumbnail: string;
+  track_count: number;
+  duration: number;
+  days: Record<DayName, ExtraPlaylistDaySlot>;
+}
+
+export interface ExtraPlaylistConfig {
+  url: string;
+  playlist_id: string;
+  name: string;
+  thumbnail: string;
+  track_count: number;
+  duration: number;
+  share_pct: number;
+}
+
+export interface ExtraPlaylistInfo {
+  id: string;
+  name: string;
+  thumbnail: string;
+  share_pct: number;
+  track_count: number;
+  total_tracks: number;
+  duration: number;
+  rotating: boolean;
 }
 
 export interface ScheduleDay {
@@ -41,6 +86,7 @@ export interface ScheduleDay {
   period_label: string;
   note: string | null;
   next_start: string | null;
+  extra_playlists?: ExtraPlaylistRef[];
 }
 
 export interface NextShow {
@@ -50,6 +96,7 @@ export interface NextShow {
   playlist_name: string | null;
   period: string | null;
   period_label: string | null;
+  extra_playlists?: ExtraPlaylistRef[];
 }
 
 export interface PlaylistInfo {
@@ -80,6 +127,7 @@ export interface NowPayload {
     id: string;
     day: DayName;
     playlist: PlaylistInfo;
+    extra_playlists?: ExtraPlaylistInfo[];
     mode: "mixed" | "playlist_only";
     started_at: number;
     total: number;
@@ -148,6 +196,8 @@ export interface DayConfig {
   long_playlist: "rotate" | "all";
   /** Minutes of most favorited songs at the end of the show; 0 = none. */
   favorites_min: number;
+  /** Additional playlists mixed into the show, each taking a share (%) of the broadcast. */
+  extra_playlists: ExtraPlaylistConfig[];
 }
 
 export interface LibraryEntry {
@@ -199,6 +249,7 @@ export interface Timeline {
   show_id: string;
   day: DayName;
   playlist: PlaylistInfo;
+  extra_playlists?: ExtraPlaylistInfo[];
   target: number;
   total: number;
   mode: "mixed" | "playlist_only";
@@ -283,6 +334,7 @@ export interface AdminState {
   defaults: { templates: Record<string, string>; jingles: string };
   favorites: FavoriteSong[];
   days: Record<DayName, DayConfig>;
+  extra_playlists: ExtraPlaylistRecord[];
   resolved: Record<DayName, Resolved | null>;
   library: LibraryEntry[];
   periods: { key: string; label: string }[];

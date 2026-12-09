@@ -56,6 +56,19 @@ def test_song_says_where_it_comes_from_without_queue():
     assert "Далее" not in v["caption"]
     rel = telegram.view_song("SBA", date(2026, 12, 4), PLAYLIST, song(2, "related"), {"seeds": ["Muse", "Placebo"]})
     assert "Похожий трек · в духе: Muse и Placebo" in rel["caption"]
+    extra = telegram.view_song(
+        "SBA", date(2026, 12, 4), PLAYLIST, song(3, "extra", playlist_name="Synthwave Mix"), None
+    )
+    assert "Доп. плейлист «Synthwave Mix»" in extra["caption"]
+
+
+def test_announce_and_intro_include_extra_playlists():
+    extras = [{"name": "Night Drive", "share_pct": 25}]
+    ann = telegram.view_announce("SBA", FRI, 120, PLAYLIST, extras)
+    assert "Доп. плейлист: «Night Drive» (25%)" in ann["caption"]
+    intro = telegram.view_intro("SBA", date(2026, 12, 4), PLAYLIST, [song(1, "extra")], mixed=False, extra_playlists=extras)
+    assert "Доп. плейлист: «Night Drive» (25%)" in intro["caption"]
+    assert "🎶" in intro["caption"]
 
 
 def test_ended_counts_songs_and_names_next_show():

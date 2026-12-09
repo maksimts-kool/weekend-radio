@@ -159,7 +159,11 @@ function TimelineModal({ id, onClose }: { id: string; onClose: () => void }) {
           <Text fw={700}>{tl ? `${DAY_LABEL[tl.day]} · ${tl.playlist.name}` : id}</Text>
           {tl && (
             <Text size="sm" c="dimmed">
-              {tl.playlist.period_label} · {minutes(tl.total)} of {minutes(tl.target)} ·{" "}
+              {tl.playlist.period_label}
+              {tl.extra_playlists?.length
+                ? ` · + ${tl.extra_playlists.map((ep) => `${ep.name} (${ep.share_pct}%)`).join(", ")}`
+                : ""}
+              {" · "}{minutes(tl.total)} of {minutes(tl.target)} ·{" "}
               {tl.items.filter((i) => i.type === "track").length} songs
             </Text>
           )}
@@ -178,7 +182,9 @@ function TimelineModal({ id, onClose }: { id: string; onClose: () => void }) {
           <div key={sec.index}>
             <Group gap="sm" mt="sm" mb={4}>
               <Badge variant="light" color={KIND_COLOR[sec.kind]}>{SECTION_LABEL[sec.kind]}</Badge>
-              {sec.kind === "related" && <Text fw={600}>{sec.subtitle}</Text>}
+              {(sec.kind === "related" || sec.kind === "extra") && (
+                <Text fw={600}>{sec.subtitle}{sec.kind === "extra" && sec.share_pct ? ` (${sec.share_pct}%)` : ""}</Text>
+              )}
               <Text size="sm" c="dimmed">{sec.tracks} songs · {minutes(sec.duration)}</Text>
             </Group>
             <Table striped verticalSpacing={4}>

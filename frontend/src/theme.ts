@@ -28,6 +28,7 @@ export const theme = createTheme({
 /** Colour of a show section (and its tracks) everywhere in the UI. */
 export const KIND_COLOR: Record<Section["kind"] | "voice", string> = {
   playlist: "teal",
+  extra: "yellow",
   related: "blue",
   favorites: "red",
   voice: "grape",
@@ -35,6 +36,7 @@ export const KIND_COLOR: Record<Section["kind"] | "voice", string> = {
 
 export const SECTION_LABEL: Record<Section["kind"], string> = {
   playlist: "Playlist",
+  extra: "Extra playlist",
   related: "Related",
   favorites: "Most favorited",
 };

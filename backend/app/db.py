@@ -22,15 +22,19 @@ log = logging.getLogger("radio.db")
 DEFAULT_TEMPLATES = {
     "intro": (
         "{greeting}! Вы слушаете {station}. Сегодня {weekday}, и впереди {duration} отличной музыки "
-        "из плейлиста «{playlist}»{plus_related}{plus_favorites}. Открывает эфир: {first_artist} — «{first_title}».\n"
+        "из плейлиста «{playlist}»{plus_extra}{plus_related}{plus_favorites}. Открывает эфир: {first_artist} — «{first_title}».\n"
         "{greeting}! В эфире {station} — устраивайтесь поудобнее! Впереди {duration} музыки из плейлиста "
-        "«{playlist}»{plus_related}{plus_favorites}. Начинаем: {first_artist} — «{first_title}».\n"
+        "«{playlist}»{plus_extra}{plus_related}{plus_favorites}. Начинаем: {first_artist} — «{first_title}».\n"
         "Привет! Это {station}, и вы как раз вовремя: впереди {duration} любимой музыки из плейлиста "
-        "«{playlist}»{plus_related}{plus_favorites}. Первым звучит: {first_artist} — «{first_title}»."
+        "«{playlist}»{plus_extra}{plus_related}{plus_favorites}. Первым звучит: {first_artist} — «{first_title}»."
     ),
     "playlist": (
         "Вы слушаете {station}. Возвращаемся к плейлисту «{playlist}»! В эфире: {first_artist} — «{first_title}».\n"
         "Снова основной плейлист «{playlist}» на {station}. Продолжаем: {first_artist} — «{first_title}»."
+    ),
+    "extra": (
+        "А теперь музыка из плейлиста «{extra_playlist}» на {station}. Слушаем: {first_artist} — «{first_title}».\n"
+        "Вы на волне {station}. Время подборки «{extra_playlist}» — в эфире: {first_artist} — «{first_title}»."
     ),
     "related": (
         "А теперь немного музыкальных открытий: треки на одной волне с {seeds}. "
@@ -106,6 +110,7 @@ DEFAULT_DAY = {
     "shuffle": False,
     "long_playlist": "rotate",  # rotate = fit the show, least recently aired first; all = play everything
     "favorites_min": 15,  # minutes of "most favorited" songs at the end of the show (0 = none)
+    "extra_playlists": [],  # additional playlists mixed into the show: [{"url", "playlist_id", "name", "share_pct", ...}]
 }
 
 DEFAULT_DAYS = {
@@ -301,6 +306,8 @@ async def get_days() -> dict[str, dict[str, Any]]:
     for name in DAY_NAMES:
         if isinstance(stored.get(name), dict):
             days[name].update({k: v for k, v in stored[name].items() if k in DEFAULT_DAY})
+        if not isinstance(days[name].get("extra_playlists"), list):
+            days[name]["extra_playlists"] = []
     return days
 
 
@@ -309,6 +316,73 @@ async def save_day(name: str, patch: dict[str, Any]) -> dict[str, Any]:
     days[name].update({k: v for k, v in patch.items() if k in DEFAULT_DAY})
     await kv_set("days", days)
     return days[name]
+
+
+def _default_extra_days() -> dict[str, dict[str, Any]]:
+    return {d: {"enabled": False, "share_pct": 20} for d in DAY_NAMES}
+
+
+def _normalize_extra_record(raw: dict[str, Any]) -> dict[str, Any]:
+    days_in = raw.get("days") if isinstance(raw.get("days"), dict) else {}
+    days_out: dict[str, dict[str, Any]] = {}
+    for d in DAY_NAMES:
+        dc = days_in.get(d) if isinstance(days_in.get(d), dict) else {}
+        days_out[d] = {
+            "enabled": bool(dc.get("enabled", False)),
+            "share_pct": max(1, min(90, int(dc.get("share_pct") or 20))),
+        }
+    return {
+        "playlist_id": str(raw.get("playlist_id") or ""),
+        "url": str(raw.get("url") or ""),
+        "name": str(raw.get("name") or ""),
+        "thumbnail": str(raw.get("thumbnail") or ""),
+        "track_count": int(raw.get("track_count") or 0),
+        "duration": int(raw.get("duration") or 0),
+        "days": days_out,
+    }
+
+
+async def get_extra_playlists() -> list[dict[str, Any]]:
+    """Playlist-centric list of additional playlists and which days/shares each plays on."""
+    stored = await kv_get("extra_playlists")
+    if isinstance(stored, list):
+        return [_normalize_extra_record(e) for e in stored if isinstance(e, dict) and e.get("playlist_id")]
+    # One-time projection from legacy per-day storage if present.
+    days = await get_days()
+    by_id: dict[str, dict[str, Any]] = {}
+    for d in DAY_NAMES:
+        for ep in days[d].get("extra_playlists") or []:
+            if not isinstance(ep, dict):
+                continue
+            pid = str(ep.get("playlist_id") or ep.get("url") or "")
+            if not pid:
+                continue
+            rec = by_id.setdefault(pid, _normalize_extra_record({**ep, "playlist_id": pid, "days": _default_extra_days()}))
+            rec["days"][d] = {"enabled": True, "share_pct": max(1, min(90, int(ep.get("share_pct") or 20)))}
+    return list(by_id.values())
+
+
+async def save_extra_playlists(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Persist additional playlists and project active entries onto each day's schedule."""
+    normalized = [_normalize_extra_record(e) for e in items]
+    await kv_set("extra_playlists", normalized)
+    days = await get_days()
+    for d in DAY_NAMES:
+        days[d]["extra_playlists"] = [
+            {
+                "url": e["url"],
+                "playlist_id": e["playlist_id"],
+                "name": e["name"],
+                "thumbnail": e["thumbnail"],
+                "track_count": e["track_count"],
+                "duration": e["duration"],
+                "share_pct": e["days"][d]["share_pct"],
+            }
+            for e in normalized
+            if e["days"][d]["enabled"]
+        ]
+    await kv_set("days", days)
+    return normalized
 
 
 # ---------------------------------------------------------------- playlist library

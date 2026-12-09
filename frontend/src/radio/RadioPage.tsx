@@ -16,14 +16,18 @@ import "./radio.css";
 const STREAM_PATH = "/stream";
 
 const KIND_RU: Record<Section["kind"], string> = {
-  playlist: "Из плейлиста", related: "Похожие треки", favorites: "Любимое слушателей",
+  playlist: "Из плейлиста", extra: "Доп. плейлист", related: "Похожие треки", favorites: "Любимое слушателей",
 };
-const KIND_SHORT: Record<Section["kind"], string> = { playlist: "Плейлист", related: "Похожие", favorites: "Любимое" };
+const KIND_SHORT: Record<Section["kind"], string> = {
+  playlist: "Плейлист", extra: "Доп.", related: "Похожие", favorites: "Любимое",
+};
 // "related" is a lighter shade of the brand blue so it stays readable on the dark background.
 const KIND_HEX: Record<Section["kind"] | "voice", string> = {
-  playlist: "#01f5a9", related: "#5aa2ff", favorites: "#ff7ab6", voice: "#b197fc",
+  playlist: "#01f5a9", extra: "#ffb84d", related: "#5aa2ff", favorites: "#ff7ab6", voice: "#b197fc",
 };
-const KIND_ICON: Record<Section["kind"], Icon> = { playlist: IconMusic, related: IconSparkles, favorites: IconHeart };
+const KIND_ICON: Record<Section["kind"], Icon> = {
+  playlist: IconMusic, extra: IconPlaylist, related: IconSparkles, favorites: IconHeart,
+};
 
 const css = (vars: Record<string, string | number>) => vars as React.CSSProperties;
 
@@ -675,6 +679,7 @@ function NowPlaying({ data, now, player, likes }: { data: NowPayload; now: numbe
         <div key={`t${item.index}`}>
           <h1 className="r-title">{isJingle ? data.station.name : item.title}</h1>
           {!isVoice && <p className="r-artist">{item.artist}</p>}
+          {!isVoice && sec?.kind === "extra" && sec.subtitle && <p className="r-note">Плейлист «{sec.subtitle}»</p>}
           {!isVoice && sec?.kind === "related" && <p className="r-note">{sec.subtitle}</p>}
           {!isVoice && sec?.kind === "favorites" && (
             <p className="r-note">{item.rank ? `№${item.rank} среди любимых треков слушателей` : sec.subtitle}</p>
@@ -730,8 +735,12 @@ function ShowTimeline({ data, now }: { data: NowPayload; now: number }) {
       <Head icon={IconTimeline} title="Сегодняшний эфир"
         side={<>До конца <b className="r-grad">{hoursRu(show.total - pos)}</b></>} />
       <p className="r-show-meta">
-        {[pl.name, minutesRu(show.total), pl.rotating && `${pl.track_count} из ${pl.total_tracks} треков плейлиста`]
-          .filter(Boolean).join(" · ")}
+        {[
+          pl.name,
+          show.extra_playlists?.length ? `+ ${show.extra_playlists.map((ep) => ep.name).join(", ")}` : null,
+          minutesRu(show.total),
+          pl.rotating && `${pl.track_count} из ${pl.total_tracks} треков плейлиста`,
+        ].filter(Boolean).join(" · ")}
       </p>
 
       <div className="r-chapters">
@@ -744,7 +753,7 @@ function ShowTimeline({ data, now }: { data: NowPayload; now: number }) {
           // Kept short: what it is (the artists for "related") and when.
           const details = (
             <div className="r-tip">
-              <b>{s.kind === "related" ? s.subtitle : KIND_RU[s.kind]}</b>
+              <b>{s.kind === "related" ? s.subtitle : s.kind === "extra" ? (s.subtitle || KIND_RU.extra) : KIND_RU[s.kind]}</b>
               <span className="r-mono">{timeRu(show.started_at + s.start)}–{timeRu(show.started_at + end)}</span>
             </div>
           );
@@ -777,7 +786,7 @@ function ShowTimeline({ data, now }: { data: NowPayload; now: number }) {
       </div>
 
       <div className="r-legend">
-        {(["playlist", "related", "favorites"] as const).filter((k) => k === "playlist" || secs.some((s) => s.kind === k)).map((k) => {
+        {(["playlist", "extra", "related", "favorites"] as const).filter((k) => k === "playlist" || secs.some((s) => s.kind === k)).map((k) => {
           const K = KIND_ICON[k];
           return (
             <span key={k}>
@@ -805,6 +814,9 @@ function TrackList({ items, empty, numbered, likes, canLike }: {
             <b>{t.title}</b>
             <span className="r-sub">
               <em>{t.artist}</em>
+              {t.source === "extra" && (
+                <span className="r-tag" data-extra><IconPlaylist size={12} />{t.playlist_name || "доп. плейлист"}</span>
+              )}
               {t.source === "related" && <span className="r-tag"><IconSparkles size={12} />похожий</span>}
               {t.source === "favorites" && <span className="r-tag" data-fav><IconHeart size={12} />любимое</span>}
             </span>
@@ -846,7 +858,10 @@ function NextShow({ data, now }: { data: NowPayload; now: number }) {
           <>
             <h1 className="r-title">Следующий эфир — {DAY_RU[n.day].toLowerCase()}, {timeRu(n.starts_at)}</h1>
             <p className="r-artist">
-              {dayMonthRu(n.starts_at)}{n.playlist_name && <> · {n.playlist_name}</>} · {minutesRu(n.duration_min * 60)}
+              {dayMonthRu(n.starts_at)}
+              {n.playlist_name && <> · {n.playlist_name}</>}
+              {n.extra_playlists?.length ? <> + {n.extra_playlists.map((ep) => ep.name).join(", ")}</> : null}
+              {" · "}{minutesRu(n.duration_min * 60)}
             </p>
             <div className="r-countdown">
               {units.map(([value, label]) => (
@@ -904,7 +919,13 @@ function Schedule({ data }: { data: NowPayload }) {
               <div className="r-sched-info">
                 <b>{d.enabled ? d.playlist_name || "Плейлист скоро появится" : "Эфира нет"}</b>
                 {d.enabled && (
-                  <span>{minutesRu(d.duration_min * 60)}{d.next_start && ` · ближайший ${dayMonthRu(d.next_start)}`}</span>
+                  <span>
+                    {minutesRu(d.duration_min * 60)}
+                    {d.next_start && ` · ближайший ${dayMonthRu(d.next_start)}`}
+                    {d.extra_playlists?.length
+                      ? ` · + ${d.extra_playlists.map((ep) => `${ep.name} (${ep.share_pct}%)`).join(", ")}`
+                      : ""}
+                  </span>
                 )}
               </div>
               <div className="r-sched-tag">
