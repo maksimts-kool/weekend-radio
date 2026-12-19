@@ -73,10 +73,10 @@ export function RadioPage() {
   return (
     <div className="radio" data-bar={live ? "" : undefined}>
       <div className="r-wrap">
-        <TopBar data={data} auth={auth} reqUi={reqUi} />
+        <TopBar data={data} auth={auth} />
         {live ? (
           <>
-            <div ref={heroRef}><NowPlaying data={live} now={now} player={player} likes={likes} /></div>
+            <div ref={heroRef}><NowPlaying data={live} now={now} player={player} likes={likes} reqUi={reqUi} /></div>
             <ShowTimeline data={live} now={now} />
             <div className="r-cols">
               <section className="r-section">
@@ -92,12 +92,12 @@ export function RadioPage() {
         ) : data.resuming ? (
           <BackSoon />
         ) : (
-          <NextShow data={data} now={now} />
+          <NextShow data={data} now={now} reqUi={reqUi} />
         )}
         <Schedule data={data} />
         <Footer data={data} />
       </div>
-      {live && <PlayerBar data={live} now={now} player={player} likes={likes} shown={!heroVisible} />}
+      {live && <PlayerBar data={live} now={now} player={player} likes={likes} reqUi={reqUi} shown={!heroVisible} />}
       {data.requests_enabled !== false && <SongRequestModal data={data} auth={auth} ui={reqUi} />}
       <RequestToasts ui={reqUi} />
       <TelegramLoginModal auth={auth} />
@@ -185,7 +185,7 @@ function kindOf(item: Item, sec: Section | undefined) {
 
 // ---------------------------------------------------------------- top bar
 
-function TopBar({ data, auth, reqUi }: { data: NowPayload; auth: TelegramAuth; reqUi: RequestUi }) {
+function TopBar({ data, auth }: { data: NowPayload; auth: TelegramAuth }) {
   return (
     <header className="r-top">
       <a className="r-brand" href="/">
@@ -200,14 +200,6 @@ function TopBar({ data, auth, reqUi }: { data: NowPayload; auth: TelegramAuth; r
           </span>
         )}
         <span className="r-live" data-on={data.on_air || undefined}>{data.on_air ? "В эфире" : "Не в эфире"}</span>
-        {data.requests_enabled !== false && (
-          <button className="r-req-open" onClick={() => reqUi.openRequests()} title="Заказать трек"
-            aria-label={reqUi.unread ? "Заказать трек: есть обновления по вашим заявкам" : "Заказать трек"}>
-            <IconMusicPlus size={15} />
-            <span className="r-req-full">Заказать трек</span>
-            {reqUi.unread && <i className="r-req-dot" aria-hidden />}
-          </button>
-        )}
         {auth.user ? (
           <span className="r-user">
             <IconBrandTelegram size={15} />
@@ -898,7 +890,9 @@ function LikeCount({ n }: { n: number }) {
 
 // ---------------------------------------------------------------- now playing
 
-function NowPlaying({ data, now, player, likes }: { data: NowPayload; now: number; player: Player; likes: Likes }) {
+function NowPlaying({ data, now, player, likes, reqUi }: {
+  data: NowPayload; now: number; player: Player; likes: Likes; reqUi: RequestUi;
+}) {
   const item = data.now!;
   const sec = data.show!.sections.find((s) => s.index === item.section);
   const kind = kindOf(item, sec);
@@ -950,8 +944,9 @@ function NowPlaying({ data, now, player, likes }: { data: NowPayload; now: numbe
           </div>
           {!isVoice && item.video_id && <LikeButton id={item.video_id} likes={likes} size="lg" />}
         </div>
-        <div className="r-hero-volume">
+        <div className="r-hero-bar">
           <VolumeControl player={player} />
+          <RequestButton data={data} ui={reqUi} />
         </div>
       </div>
     </section>
@@ -1086,7 +1081,7 @@ function TrackList({ items, empty, numbered, likes, canLike }: {
 
 // ---------------------------------------------------------------- off air
 
-function NextShow({ data, now }: { data: NowPayload; now: number }) {
+function NextShow({ data, now, reqUi }: { data: NowPayload; now: number; reqUi: RequestUi }) {
   const n = data.next_show;
   let left = n ? Math.max(0, new Date(n.starts_at).getTime() / 1000 - now) : 0;
   const d = Math.floor(left / 86400); left -= d * 86400;
@@ -1124,6 +1119,7 @@ function NextShow({ data, now }: { data: NowPayload; now: number }) {
         ) : (
           <h1 className="r-title">Эфиры пока не запланированы</h1>
         )}
+        <div className="r-hero-req"><RequestButton data={data} ui={reqUi} /></div>
       </div>
     </section>
   );
@@ -1255,6 +1251,22 @@ function useRequestUi(auth: TelegramAuth) {
 }
 
 type RequestUi = ReturnType<typeof useRequestUi>;
+
+/** Opens the song-request window: big in the hero, compact in the sticky player bar. */
+function RequestButton({ data, ui, size = "hero" }: { data: NowPayload; ui: RequestUi; size?: "hero" | "bar" }) {
+  if (data.requests_enabled === false) return null;
+  const n = (data.requests ?? []).filter((r) => ACTIVE_STATUSES.includes(r.status)).length;
+  return (
+    <button className="r-req-open" data-size={size} type="button" onClick={() => ui.openRequests()}
+      title="Заказать трек"
+      aria-label={ui.unread ? "Заказать трек: есть обновления по вашим заявкам" : "Заказать трек"}>
+      <IconMusicPlus size={size === "hero" ? 18 : 16} />
+      <span className="r-req-text">{size === "hero" ? "Заказать трек" : "Заказать"}</span>
+      {n > 0 && <span className="r-req-count r-mono">{n}</span>}
+      {ui.unread && <i className="r-req-dot" aria-hidden />}
+    </button>
+  );
+}
 
 function RequestToasts({ ui }: { ui: RequestUi }) {
   if (!ui.toasts.length) return null;
@@ -1550,8 +1562,8 @@ function Footer({ data }: { data: NowPayload }) {
 
 // ---------------------------------------------------------------- sticky player bar
 
-function PlayerBar({ data, now, player, likes, shown }: {
-  data: NowPayload; now: number; player: Player; likes: Likes; shown: boolean;
+function PlayerBar({ data, now, player, likes, reqUi, shown }: {
+  data: NowPayload; now: number; player: Player; likes: Likes; reqUi: RequestUi; shown: boolean;
 }) {
   const item = data.now!;
   const isVoice = item.type === "announcement";
@@ -1574,6 +1586,7 @@ function PlayerBar({ data, now, player, likes, shown }: {
           </span>
         </div>
         {!isVoice && item.video_id && <LikeButton id={item.video_id} likes={likes} />}
+        <RequestButton data={data} ui={reqUi} size="bar" />
         <VolumeControl player={player} />
       </div>
     </div>
