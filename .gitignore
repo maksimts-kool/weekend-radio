@@ -13,3 +13,6 @@ branding/samples/live-*
 
 # YouTube login cookies: never commit
 cookies.txt
+
+# Local runtime data & generated secrets
+backend/data/
