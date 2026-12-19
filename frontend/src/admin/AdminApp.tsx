@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
-  AppShell, Burger, Button, Center, Code, Group, Loader, NavLink, Paper, PasswordInput, Stack, Text, Title,
+  AppShell, Badge, Burger, Button, Center, Group, Loader, NavLink, Paper, PasswordInput, Stack, Text, Title,
 } from "@mantine/core";
 import {
-  IconBrandTelegram, IconBroadcast, IconCalendarEvent, IconExternalLink, IconHeart, IconListDetails, IconLogout, IconPlaylist,
-  IconPlaylistAdd, IconSettings, IconTerminal2, type Icon,
+  IconBrandTelegram, IconBroadcast, IconCalendarEvent, IconExternalLink, IconHeart, IconListDetails, IconLogout, IconMusicPlus,
+  IconPlaylist, IconPlaylistAdd, IconSettings, IconTerminal2, type Icon,
 } from "@tabler/icons-react";
 import { useDisclosure, useMediaQuery } from "@mantine/hooks";
 import { ModalsProvider } from "@mantine/modals";
@@ -17,6 +17,7 @@ import { FavoritesPane } from "./FavoritesPane";
 import { LivePane } from "./LivePane";
 import { LogPane } from "./LogPane";
 import { PlaylistsPane } from "./PlaylistsPane";
+import { RequestsPane } from "./RequestsPane";
 import { SchedulePane } from "./SchedulePane";
 import { SettingsPane } from "./SettingsPane";
 import { SideStatus } from "./SideStatus";
@@ -31,6 +32,7 @@ const PANES: readonly { id: string; label: string; icon: Icon; el: () => React.J
   { id: "schedule", label: "Schedule", icon: IconCalendarEvent, el: SchedulePane },
   { id: "shows", label: "Shows", icon: IconListDetails, el: ShowsPane },
   { id: "favorites", label: "Favorites", icon: IconHeart, el: FavoritesPane },
+  { id: "requests", label: "Requests", icon: IconMusicPlus, el: RequestsPane },
   { id: "settings", label: "Settings", icon: IconSettings, el: SettingsPane },
   { id: "telegram", label: "Telegram", icon: IconBrandTelegram, el: TelegramPane },
   { id: "log", label: "Log", icon: IconTerminal2, el: LogPane },
@@ -116,6 +118,7 @@ function Admin() {
   if (!ctx || !state) return <Center h="60vh"><Loader type="bars" /></Center>;
 
   const Pane = PANES.find((p) => p.id === pane)!.el;
+  const pendingRequests = (state.requests ?? []).filter((r) => r.status === "pending").length;
   const brand = (
     <div className="admin-brand">
       <img src="/logo.png" alt="" />
@@ -153,7 +156,9 @@ function Admin() {
           <AppShell.Section grow>
             {PANES.map((p) => (
               <NavLink key={p.id} href={`#${p.id}`} label={p.label} active={pane === p.id}
-                leftSection={<p.icon size={18} stroke={1.8} />} />
+                leftSection={<p.icon size={18} stroke={1.8} />}
+                rightSection={p.id === "requests" && pendingRequests > 0
+                  ? <Badge size="sm" circle color="yellow">{pendingRequests}</Badge> : undefined} />
             ))}
           </AppShell.Section>
           <AppShell.Section>
@@ -210,7 +215,7 @@ function Login({ onDone }: { onDone: () => Promise<void> }) {
           <Stack>
             <img src="/logo.png" alt="" style={{ height: 64, width: "auto", alignSelf: "flex-start" }} />
             <Title order={2}>Control panel</Title>
-            <Text size="sm" c="dimmed">Enter the admin password from your <Code>.env</Code> file.</Text>
+            <Text size="sm" c="dimmed">Enter admin password.</Text>
             <PasswordInput placeholder="Password" autoComplete="current-password" autoFocus required
               value={password} onChange={(e) => setPassword(e.currentTarget.value)} error={error || undefined} />
             <Button type="submit" loading={busy}>Log in</Button>

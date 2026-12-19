@@ -31,6 +31,7 @@ export const KIND_COLOR: Record<Section["kind"] | "voice", string> = {
   extra: "yellow",
   related: "blue",
   favorites: "red",
+  requests: "orange",
   voice: "grape",
 };
 
@@ -39,6 +40,7 @@ export const SECTION_LABEL: Record<Section["kind"], string> = {
   extra: "Extra playlist",
   related: "Related",
   favorites: "Most favorited",
+  requests: "Requests",
 };
 
 /** Colour of each broadcast day, kept clear of the section colours above. */

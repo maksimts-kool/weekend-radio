@@ -2,31 +2,33 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, CopyButton, Loader, Modal, Slider, Tooltip } from "@mantine/core";
 import {
   IconBrandTelegram, IconBroadcast, IconCalendarEvent, IconCheck, IconCopy, IconExternalLink, IconHeadphones,
-  IconHeart, IconHeartFilled, IconHistory, IconLogout, IconMicrophone2, IconMusic, IconPlayerPauseFilled,
-  IconPlayerPlayFilled, IconPlaylist, IconSparkles, IconTimeline, IconVolume, IconVolume2, IconVolume3, IconWorld,
+  IconHeart, IconHeartFilled, IconHistory, IconLogout, IconMicrophone2, IconMusic, IconMusicPlus,
+  IconPlayerPauseFilled, IconPlayerPlayFilled, IconPlaylist, IconSearch, IconShieldLock, IconSparkles,
+  IconTimeline, IconVolume, IconVolume2, IconVolume3, IconWorld, IconBan, IconCircleCheck, IconX,
   type Icon,
 } from "@tabler/icons-react";
-import type { AuthMe, Item, NowPayload, Section, TelegramUser } from "../api";
+import type { AuthMe, Item, NowPayload, Section, SongRequest, TelegramUser } from "../api";
 import { clock } from "../format";
 import { Cover } from "../Cover";
 import { DAY_RU, dayMonthRu, hoursRu, minutesRu, plural, timeRu, untilRu } from "./ru";
-import { useNowPlaying, useTick } from "./useNowPlaying";
+import { useNowPlaying, useTick, type RequestUpdateEvent } from "./useNowPlaying";
 import "./radio.css";
 
 const STREAM_PATH = "/stream";
 
 const KIND_RU: Record<Section["kind"], string> = {
   playlist: "Из плейлиста", extra: "Доп. плейлист", related: "Похожие треки", favorites: "Любимое слушателей",
+  requests: "Заявки слушателей",
 };
 const KIND_SHORT: Record<Section["kind"], string> = {
-  playlist: "Плейлист", extra: "Доп.", related: "Похожие", favorites: "Любимое",
+  playlist: "Плейлист", extra: "Доп.", related: "Похожие", favorites: "Любимое", requests: "Заявки",
 };
 // "related" is a lighter shade of the brand blue so it stays readable on the dark background.
 const KIND_HEX: Record<Section["kind"] | "voice", string> = {
-  playlist: "#01f5a9", extra: "#ffb84d", related: "#5aa2ff", favorites: "#ff7ab6", voice: "#b197fc",
+  playlist: "#01f5a9", extra: "#ffb84d", related: "#5aa2ff", favorites: "#ff7ab6", requests: "#ff922b", voice: "#b197fc",
 };
 const KIND_ICON: Record<Section["kind"], Icon> = {
-  playlist: IconMusic, extra: IconPlaylist, related: IconSparkles, favorites: IconHeart,
+  playlist: IconMusic, extra: IconPlaylist, related: IconSparkles, favorites: IconHeart, requests: IconMusicPlus,
 };
 
 const css = (vars: Record<string, string | number>) => vars as React.CSSProperties;
@@ -34,14 +36,17 @@ const css = (vars: Record<string, string | number>) => vars as React.CSSProperti
 export function RadioPage() {
   const auth = useTelegramAuth();
   const remoteLike = useRef<(videoId: string, liked: boolean) => void>(() => {});
+  const reqUi = useRequestUi(auth);
   const { data, clockOffset } = useNowPlaying({
     reconnectKey: auth.user?.id ?? null,
     onMyLike: (videoId, liked) => remoteLike.current(videoId, liked),
+    onRequestUpdate: reqUi.onUpdate,
   });
   const now = Date.now() / 1000 + clockOffset;
   useTick(250);
 
   const player = usePlayer(!!data?.on_air, !!data?.resuming);
+  useMediaSession(data, player);
   const likes = useLikes(data?.likes, auth);
   remoteLike.current = likes.applyRemote;
   const [heroVisible, heroRef] = useInView();
@@ -68,7 +73,7 @@ export function RadioPage() {
   return (
     <div className="radio" data-bar={live ? "" : undefined}>
       <div className="r-wrap">
-        <TopBar data={data} auth={auth} />
+        <TopBar data={data} auth={auth} reqUi={reqUi} />
         {live ? (
           <>
             <div ref={heroRef}><NowPlaying data={live} now={now} player={player} likes={likes} /></div>
@@ -76,7 +81,7 @@ export function RadioPage() {
             <div className="r-cols">
               <section className="r-section">
                 <Head icon={IconPlaylist} title="Далее в эфире" />
-                <TrackList items={live.up_next ?? []} empty="Это последний трек сегодняшнего эфира." numbered likes={likes} />
+                <TrackList items={live.up_next ?? []} empty="Последний трек эфира." numbered likes={likes} />
               </section>
               <section className="r-section">
                 <Head icon={IconHistory} title="Недавно звучали" />
@@ -85,7 +90,7 @@ export function RadioPage() {
             </div>
           </>
         ) : data.resuming ? (
-          <BackSoon player={player} />
+          <BackSoon />
         ) : (
           <NextShow data={data} now={now} />
         )}
@@ -93,6 +98,8 @@ export function RadioPage() {
         <Footer data={data} />
       </div>
       {live && <PlayerBar data={live} now={now} player={player} likes={likes} shown={!heroVisible} />}
+      {data.requests_enabled !== false && <SongRequestModal data={data} auth={auth} ui={reqUi} />}
+      <RequestToasts ui={reqUi} />
       <TelegramLoginModal auth={auth} />
     </div>
   );
@@ -145,11 +152,21 @@ const Eq = () => (
 
 function VolumeControl({ player }: { player: Player }) {
   const V = player.volume === 0 ? IconVolume3 : player.volume < 0.5 ? IconVolume2 : IconVolume;
+  const lastLoud = useRef(1); // volume to come back to when unmuting
+  useEffect(() => {
+    if (player.volume > 0) lastLoud.current = player.volume;
+  }, [player.volume]);
+  const toggleMute = () => player.setVolume(player.volume === 0 ? lastLoud.current || 1 : 0);
   return (
     <div className="r-volume">
-      <V size={20} />
-      <Slider w={110} size="sm" color="#01d5eb" min={0} max={1} step={0.01} value={player.volume}
+      <button className="r-vol-btn" onClick={toggleMute} type="button"
+        aria-label={player.volume === 0 ? "Включить звук" : "Выключить звук"}
+        title={player.volume === 0 ? "Включить звук" : "Выключить звук"}>
+        <V size={20} />
+      </button>
+      <Slider className="r-vol-slider" size="sm" color="#01d5eb" min={0} max={1} step={0.01} value={player.volume}
         onChange={player.setVolume} label={null} aria-label="Громкость" />
+      <span className="r-vol-pct r-mono">{Math.round(player.volume * 100)}%</span>
     </div>
   );
 }
@@ -161,13 +178,14 @@ function kindOf(item: Item, sec: Section | undefined) {
       ? { label: "Позывной", color: KIND_HEX.voice, icon: IconBroadcast }
       : { label: "Голос эфира", color: KIND_HEX.voice, icon: IconMicrophone2 };
   }
+  if (item.source === "request") return { label: "По заявке", color: KIND_HEX.requests, icon: KIND_ICON.requests };
   const k = sec?.kind ?? "playlist";
   return { label: KIND_RU[k], color: KIND_HEX[k], icon: KIND_ICON[k] };
 }
 
 // ---------------------------------------------------------------- top bar
 
-function TopBar({ data, auth }: { data: NowPayload; auth: TelegramAuth }) {
+function TopBar({ data, auth, reqUi }: { data: NowPayload; auth: TelegramAuth; reqUi: RequestUi }) {
   return (
     <header className="r-top">
       <a className="r-brand" href="/">
@@ -182,6 +200,14 @@ function TopBar({ data, auth }: { data: NowPayload; auth: TelegramAuth }) {
           </span>
         )}
         <span className="r-live" data-on={data.on_air || undefined}>{data.on_air ? "В эфире" : "Не в эфире"}</span>
+        {data.requests_enabled !== false && (
+          <button className="r-req-open" onClick={() => reqUi.openRequests()} title="Заказать трек"
+            aria-label={reqUi.unread ? "Заказать трек: есть обновления по вашим заявкам" : "Заказать трек"}>
+            <IconMusicPlus size={15} />
+            <span className="r-req-full">Заказать трек</span>
+            {reqUi.unread && <i className="r-req-dot" aria-hidden />}
+          </button>
+        )}
         {auth.user ? (
           <span className="r-user">
             <IconBrandTelegram size={15} />
@@ -196,6 +222,10 @@ function TopBar({ data, auth }: { data: NowPayload; auth: TelegramAuth }) {
             <span>Войти</span>
           </button>
         ) : null}
+        <a className="r-admin-btn" href="/admin" title="Панель управления">
+          <IconShieldLock size={15} />
+          <span>Админ</span>
+        </a>
       </div>
     </header>
   );
@@ -206,26 +236,92 @@ function TopBar({ data, auth }: { data: NowPayload; auth: TelegramAuth }) {
 const LISTENING_KEY = "wr-listening"; // when this tab last listened: carry on after a reload
 const RESUME_AFTER_RELOAD_MS = 10 * 60 * 1000;
 
+/** Keep the pitch unchanged when the playback rate is nudged to catch up with the live edge. */
+function setPreservePitch(a: HTMLAudioElement) {
+  const x = a as HTMLAudioElement & { webkitPreservesPitch?: boolean; mozPreservesPitch?: boolean };
+  x.preservesPitch = true;
+  x.webkitPreservesPitch = true;
+  x.mozPreservesPitch = true;
+}
+
+const fades = new WeakMap<HTMLAudioElement, { raf: number; done: () => void }>();
+
+/** Stop a running fade where it is (its promise resolves). */
+function cancelFade(a: HTMLAudioElement) {
+  const f = fades.get(a);
+  if (!f) return;
+  cancelAnimationFrame(f.raf);
+  fades.delete(a);
+  f.done();
+}
+
+/** Ramp the element volume from → to over ms, so a jump or reconnect never clicks. */
+function fadeVolume(a: HTMLAudioElement, from: number, to: number, ms: number): Promise<void> {
+  cancelFade(a);
+  const clamp = (v: number) => Math.min(1, Math.max(0, v));
+  const start = clamp(from);
+  const end = clamp(to);
+  return new Promise((resolve) => {
+    const t0 = performance.now();
+    const entry = { raf: 0, done: resolve };
+    fades.set(a, entry);
+    a.volume = start;
+    const step = (t: number) => {
+      const k = ms <= 0 ? 1 : Math.min(1, (t - t0) / ms);
+      a.volume = clamp(start + (end - start) * k);
+      if (k < 1) {
+        entry.raf = requestAnimationFrame(step);
+      } else {
+        fades.delete(a);
+        resolve();
+      }
+    };
+    entry.raf = requestAnimationFrame(step);
+  });
+}
+
+// Live-edge limits (seconds). Icecast's start-up burst is ~2.7 s, so a little buffer is normal.
+// Catch-up uses hysteresis and one steady rate: changing playbackRate over and over makes the
+// browser's time-stretcher restart, which is audible as glitches.
+const LAG_CATCHUP_ON = 2.6; // start the gentle speed-up above this much buffered lag
+const LAG_CATCHUP_OFF = 1.2; // back to normal speed once the buffer is down to this cushion
+const CATCHUP_RATE = 1.03;
+const LAG_RESYNC = 8;
+const DRIFT_RESYNC = 9;
+const DRIFT_SEEK_MAX = 10;
+const WAKE_LIMIT = 4;
+
 /**
  * The stream player. Once the listener presses play it keeps them connected: if the stream
  * drops (a redeploy, a server restart, a network blip) it reconnects by itself, and if the
  * show goes off air because the server restarted, it waits and rejoins when the show is back.
+ * It also keeps the listener at the live edge: a little extra speed (pitch preserved) drains
+ * the buffer, and a long lag (phone sleep, stalled network) is cut with a short fade.
  */
 function usePlayer(onAir: boolean, resuming: boolean) {
   const audio = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false); // listening, or reconnecting to listen
   const [message, setMessage] = useState("");
-  const [volume, setVolume] = useState(() => Number(localStorage.getItem("wr-volume") ?? 0.9));
+  const [volume, setVolume] = useState(() => {
+    const v = Number(localStorage.getItem("wr-volume-v2") ?? 1);
+    return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
+  });
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
   // Pressed play and not pause (or did so in this tab a few minutes ago, before a reload).
   const want = useRef(Date.now() - Number(sessionStorage.getItem(LISTENING_KEY) || 0) < RESUME_AFTER_RELOAD_MS);
   const retryTimer = useRef<number | undefined>(undefined);
   const attempts = useRef(0);
   const live = useRef({ onAir, resuming });
   live.current = { onAir, resuming };
+  const resyncing = useRef(false);
+  const internalPause = useRef(false); // a pause we caused ourselves (release)
+  const sync = useRef({ drift: 0, lastWall: 0, lastAudio: 0 });
 
   if (!audio.current && typeof Audio !== "undefined") {
     audio.current = new Audio();
     audio.current.preload = "none";
+    setPreservePitch(audio.current);
   }
 
   const setWant = (on: boolean) => {
@@ -234,10 +330,16 @@ function usePlayer(onAir: boolean, resuming: boolean) {
     else sessionStorage.removeItem(LISTENING_KEY);
   };
 
+  const resetSync = () => {
+    sync.current = { drift: 0, lastWall: 0, lastAudio: 0 };
+  };
+
   const release = () => {
     window.clearTimeout(retryTimer.current);
     const a = audio.current;
     if (a && a.getAttribute("src")) {
+      internalPause.current = true;
+      window.setTimeout(() => { internalPause.current = false; }, 100);
       a.pause();
       a.removeAttribute("src");
       a.load();
@@ -247,6 +349,13 @@ function usePlayer(onAir: boolean, resuming: boolean) {
   const stop = (msg = "") => {
     setWant(false);
     release();
+    const a = audio.current;
+    if (a) {
+      cancelFade(a);
+      a.volume = volumeRef.current;
+      a.playbackRate = 1;
+    }
+    resetSync();
     setPlaying(false);
     setMessage(msg);
   };
@@ -254,7 +363,10 @@ function usePlayer(onAir: boolean, resuming: boolean) {
   const connect = async () => {
     window.clearTimeout(retryTimer.current);
     const a = audio.current!;
+    resetSync();
     a.src = `${STREAM_PATH}?t=${Date.now()}`;
+    setPreservePitch(a);
+    a.playbackRate = 1;
     try {
       await a.play();
       setPlaying(true);
@@ -284,10 +396,75 @@ function usePlayer(onAir: boolean, resuming: boolean) {
     retryTimer.current = window.setTimeout(connect, Math.min(1000 * 2 ** (attempts.current - 1), 10000));
   };
 
+  /** Jump back to the live edge: seek inside the buffer, or reconnect, with a fade around it. */
+  const resync = async (seekTo: number | null) => {
+    const a = audio.current!;
+    if (resyncing.current || !want.current) return;
+    resyncing.current = true;
+    try {
+      await fadeVolume(a, a.volume, 0, 120);
+      if (!want.current) return;
+      if (seekTo !== null) {
+        a.currentTime = seekTo;
+        resetSync();
+      } else {
+        setMessage("Синхронизация с эфиром…");
+        await connect();
+      }
+    } finally {
+      resyncing.current = false;
+      if (want.current && a.getAttribute("src")) void fadeVolume(a, 0, volumeRef.current, 180);
+      else a.volume = volumeRef.current;
+    }
+  };
+
+  /**
+   * Measure how far behind the live edge we are and react:
+   * buffer lag (data we hold but haven't played) and wall-clock drift (time lost to stalls).
+   */
+  const checkLive = (lagLimit: number, driftLimit: number, ignoreReady = false) => {
+    const a = audio.current!;
+    const s = sync.current;
+    if (!want.current || !a.getAttribute("src") || a.paused || resyncing.current) {
+      s.lastWall = 0;
+      return;
+    }
+    if (a.readyState < 2 && !ignoreReady) return;
+
+    const t = a.currentTime;
+    const bufferedEnd = a.buffered.length ? a.buffered.end(a.buffered.length - 1) : t;
+    const bufferLag = Math.max(0, bufferedEnd - t);
+
+    if (t > 0.2) {
+      const nowWall = performance.now() / 1000;
+      if (s.lastWall) {
+        const dt = nowWall - s.lastWall;
+        const da = t - s.lastAudio;
+        s.drift = Math.max(0, s.drift + (dt - da));
+        if (bufferLag <= 1.1 && da > 0) s.drift *= 0.97; // timer jitter must not pile up
+      }
+      s.lastWall = nowWall;
+      s.lastAudio = t;
+    }
+
+    if (bufferLag > lagLimit || s.drift > driftLimit) {
+      if (bufferLag > lagLimit && s.drift <= DRIFT_SEEK_MAX && bufferedEnd - 1 > t + 2) {
+        void resync(bufferedEnd - 1);
+      } else {
+        void resync(null);
+      }
+    } else if (bufferLag > LAG_CATCHUP_ON) {
+      if (a.playbackRate !== CATCHUP_RATE) a.playbackRate = CATCHUP_RATE;
+    } else if (bufferLag <= LAG_CATCHUP_OFF) {
+      if (a.playbackRate !== 1) a.playbackRate = 1;
+    } // in between: leave the rate alone
+  };
+
   useEffect(() => {
     const a = audio.current!;
+    cancelFade(a);
     a.volume = volume;
-    localStorage.setItem("wr-volume", String(volume));
+    localStorage.setItem("wr-volume-v2", String(volume));
   }, [volume]);
 
   useEffect(() => {
@@ -297,6 +474,13 @@ function usePlayer(onAir: boolean, resuming: boolean) {
     const onPlaying = () => {
       attempts.current = 0;
       setMessage("");
+    };
+    // Paused from outside (lock screen, Bluetooth button, OS media controls): drop the stale
+    // buffer, so pressing play later always joins the live edge.
+    const onPause = () => {
+      if (!want.current || internalPause.current || resyncing.current) return;
+      if (!a.getAttribute("src") || a.ended || a.error) return;
+      stop();
     };
     // A stream can also just stop moving without an error: reconnect if it stalls.
     let lastTime = -1;
@@ -317,16 +501,28 @@ function usePlayer(onAir: boolean, resuming: boolean) {
         reconnect();
       }
     }, 2000);
+    const lagTimer = window.setInterval(() => checkLive(LAG_RESYNC, DRIFT_RESYNC), 1000);
+    const wake = () => {
+      if (document.visibilityState === "hidden") return;
+      checkLive(WAKE_LIMIT, WAKE_LIMIT, true);
+    };
     a.addEventListener("error", lost);
     a.addEventListener("ended", lost);
     a.addEventListener("waiting", onWaiting);
     a.addEventListener("playing", onPlaying);
+    a.addEventListener("pause", onPause);
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("online", wake);
     return () => {
       window.clearInterval(stallTimer);
+      window.clearInterval(lagTimer);
       a.removeEventListener("error", lost);
       a.removeEventListener("ended", lost);
       a.removeEventListener("waiting", onWaiting);
       a.removeEventListener("playing", onPlaying);
+      a.removeEventListener("pause", onPause);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("online", wake);
     };
   }, []);
 
@@ -350,6 +546,9 @@ function usePlayer(onAir: boolean, resuming: boolean) {
   const toggle = async () => {
     if (playing) return stop();
     if (!onAir) return;
+    const a = audio.current!;
+    cancelFade(a);
+    a.volume = volumeRef.current;
     setWant(true);
     attempts.current = 0;
     setPlaying(true);
@@ -357,10 +556,49 @@ function usePlayer(onAir: boolean, resuming: boolean) {
     await connect();
   };
 
-  return { playing, message, volume, setVolume, toggle };
+  return { playing, message, volume, setVolume, toggle, stop };
 }
 
 type Player = ReturnType<typeof usePlayer>;
+
+/** Lock-screen / headset controls and "now playing" info. Pause there stops the stream. */
+function useMediaSession(data: NowPayload | null, player: Player) {
+  const ref = useRef(player);
+  ref.current = player;
+  const item = data?.on_air ? data.now : undefined;
+  const stationName = data?.station.name ?? "";
+  const isVoice = item?.type === "announcement";
+  const title = !item ? "" : isVoice ? (item.kind === "jingle" ? stationName : "Голос эфира") : item.title;
+  const artist = !item ? "" : isVoice ? stationName : item.artist;
+  const cover = !isVoice && item?.thumbnail ? item.thumbnail : `${location.origin}/logo.png`;
+
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+    const ms = navigator.mediaSession;
+    const set = (action: MediaSessionAction, fn: MediaSessionActionHandler | null) => {
+      try { ms.setActionHandler(action, fn); } catch { /* unsupported action */ }
+    };
+    set("play", () => { if (!ref.current.playing) void ref.current.toggle(); });
+    set("pause", () => ref.current.stop());
+    set("stop", () => ref.current.stop());
+    return () => {
+      set("play", null);
+      set("pause", null);
+      set("stop", null);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!("mediaSession" in navigator) || typeof MediaMetadata === "undefined") return;
+    navigator.mediaSession.metadata = title
+      ? new MediaMetadata({ title, artist, album: stationName, artwork: [{ src: cover }] })
+      : null;
+  }, [title, artist, stationName, cover]);
+
+  useEffect(() => {
+    if ("mediaSession" in navigator) navigator.mediaSession.playbackState = player.playing ? "playing" : "paused";
+  }, [player.playing]);
+}
 
 // ---------------------------------------------------------------- Telegram auth & likes
 
@@ -373,6 +611,7 @@ type LoginStatus = "idle" | "loading" | "waiting" | "expired" | "error";
 function useTelegramAuth() {
   const [user, setUser] = useState<TelegramUser | null>(null);
   const [ready, setReady] = useState(false);
+  const [botUsername, setBotUsername] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [loginUrl, setLoginUrl] = useState("");
@@ -394,6 +633,7 @@ function useTelegramAuth() {
         if (d) {
           setUser(d.user);
           setReady(d.telegram_ready);
+          setBotUsername(d.bot_username || null);
         }
       })
       .catch(() => {})
@@ -472,7 +712,7 @@ function useTelegramAuth() {
   const clearPendingLike = useCallback(() => setPendingLike(null), []);
 
   return {
-    user, ready, loaded, modalOpen, loginUrl, status, error, pendingLike,
+    user, ready, botUsername, loaded, modalOpen, loginUrl, status, error, pendingLike,
     openLogin, closeLogin, retry: startChallenge, logout, onUnauthenticated, clearPendingLike,
   };
 }
@@ -484,6 +724,7 @@ function TelegramLoginModal({ auth }: { auth: TelegramAuth }) {
     <Modal
       opened={auth.modalOpen}
       onClose={auth.closeLogin}
+      zIndex={400}
       centered
       size="sm"
       radius="lg"
@@ -492,7 +733,7 @@ function TelegramLoginModal({ auth }: { auth: TelegramAuth }) {
     >
       <div className="r-modal-body">
         <p className="r-modal-text">
-          Войдите через Telegram, чтобы ставить лайки. Один аккаунт работает на сайте и в чате эфира — музыка не прервётся.
+          Войдите через Telegram для лайков и заявок.
         </p>
 
         {auth.status === "loading" && (
@@ -510,7 +751,7 @@ function TelegramLoginModal({ auth }: { auth: TelegramAuth }) {
             </a>
             <div className="r-modal-wait">
               <Loader size="xs" color="#01d5eb" />
-              <span>Нажмите «Запустить» в боте — страница обновится сама.</span>
+              <span>Нажмите «Запустить» в боте.</span>
             </div>
           </>
         )}
@@ -679,9 +920,12 @@ function NowPlaying({ data, now, player, likes }: { data: NowPayload; now: numbe
         <div key={`t${item.index}`}>
           <h1 className="r-title">{isJingle ? data.station.name : item.title}</h1>
           {!isVoice && <p className="r-artist">{item.artist}</p>}
-          {!isVoice && sec?.kind === "extra" && sec.subtitle && <p className="r-note">Плейлист «{sec.subtitle}»</p>}
-          {!isVoice && sec?.kind === "related" && <p className="r-note">{sec.subtitle}</p>}
-          {!isVoice && sec?.kind === "favorites" && (
+          {!isVoice && item.source === "request" && (
+            <p className="r-note">{item.requester ? `По заявке: ${item.requester}` : "По заявке слушателя"}</p>
+          )}
+          {!isVoice && item.source !== "request" && sec?.kind === "extra" && sec.subtitle && <p className="r-note">Плейлист «{sec.subtitle}»</p>}
+          {!isVoice && item.source !== "request" && sec?.kind === "related" && <p className="r-note">{sec.subtitle}</p>}
+          {!isVoice && item.source !== "request" && sec?.kind === "favorites" && (
             <p className="r-note">{item.rank ? `№${item.rank} среди любимых треков слушателей` : sec.subtitle}</p>
           )}
           {isVoice && !isJingle && item.text && <blockquote className="r-quote">{item.text}</blockquote>}
@@ -705,6 +949,9 @@ function NowPlaying({ data, now, player, likes }: { data: NowPayload; now: numbe
             <small>{likes.error || player.message}</small>
           </div>
           {!isVoice && item.video_id && <LikeButton id={item.video_id} likes={likes} size="lg" />}
+        </div>
+        <div className="r-hero-volume">
+          <VolumeControl player={player} />
         </div>
       </div>
     </section>
@@ -786,7 +1033,7 @@ function ShowTimeline({ data, now }: { data: NowPayload; now: number }) {
       </div>
 
       <div className="r-legend">
-        {(["playlist", "extra", "related", "favorites"] as const).filter((k) => k === "playlist" || secs.some((s) => s.kind === k)).map((k) => {
+        {(["playlist", "extra", "related", "favorites", "requests"] as const).filter((k) => k === "playlist" || secs.some((s) => s.kind === k)).map((k) => {
           const K = KIND_ICON[k];
           return (
             <span key={k}>
@@ -819,6 +1066,11 @@ function TrackList({ items, empty, numbered, likes, canLike }: {
               )}
               {t.source === "related" && <span className="r-tag"><IconSparkles size={12} />похожий</span>}
               {t.source === "favorites" && <span className="r-tag" data-fav><IconHeart size={12} />любимое</span>}
+              {t.source === "request" && (
+                <span className="r-tag" data-req>
+                  <IconMusicPlus size={12} />{t.requester ? `заявка · ${t.requester}` : "заявка"}
+                </span>
+              )}
             </span>
           </div>
           <span className="r-row-end">
@@ -878,22 +1130,357 @@ function NextShow({ data, now }: { data: NowPayload; now: number }) {
 }
 
 /** A show that was live is coming back after a server restart. */
-function BackSoon({ player }: { player: Player }) {
+function BackSoon() {
   return (
     <section className="r-hero">
       <div className="r-cover r-cover-logo"><img src="/logo.png" alt="" /></div>
       <div>
         <div className="r-eyebrow"><span className="r-live">Эфир возвращается</span></div>
         <h1 className="r-title">Небольшая техническая пауза</h1>
-        <p className="r-artist">
-          Эфир вернётся через минуту-другую.{" "}
-          {player.playing ? "Звук включится сам, ничего нажимать не нужно." : "Страница обновится сама."}
-        </p>
+        <p className="r-artist">Эфир скоро вернётся.</p>
         <div style={{ display: "flex", alignItems: "center", gap: 12, color: "var(--muted)", marginTop: 18 }}>
           <Loader size="sm" type="bars" color="#01d5eb" /> Подключаемся к эфиру…
         </div>
       </div>
     </section>
+  );
+}
+
+// ---------------------------------------------------------------- song requests
+
+interface SearchResult {
+  video_id: string;
+  title: string;
+  artist: string;
+  thumbnail: string;
+  duration: number;
+}
+
+type RequestTab = "queue" | "mine";
+
+interface RequestToast {
+  id: number;
+  event: RequestUpdateEvent["event"];
+  request: SongRequest;
+}
+
+const TOAST_MS = 9000;
+const ACTIVE_STATUSES: SongRequest["status"][] = ["playing", "queued", "pending"];
+
+const requestStatusRu = (status: SongRequest["status"], mine: boolean) => {
+  switch (status) {
+    case "playing": return "В эфире";
+    case "queued": return mine ? "Одобрено · в очереди" : "В очереди";
+    case "pending": return "На проверке";
+    case "played": return "Прозвучал";
+    case "rejected": return "Отклонено";
+  }
+};
+
+/**
+ * State of the song-request window: open/closed, tab, the listener's own requests,
+ * the "something changed" dot and the floating toasts for live updates.
+ */
+function useRequestUi(auth: TelegramAuth) {
+  const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<RequestTab>("queue");
+  const [mine, setMine] = useState<SongRequest[]>([]);
+  const [unread, setUnread] = useState(false);
+  const [toasts, setToasts] = useState<RequestToast[]>([]);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const unreadRef = useRef(unread);
+  unreadRef.current = unread;
+  const toastId = useRef(0);
+  const timers = useRef(new Map<number, number>());
+
+  const upsert = useCallback((r: SongRequest) => {
+    setMine((list) => {
+      const next = list.some((x) => x.id === r.id) ? list.map((x) => (x.id === r.id ? { ...x, ...r } : x)) : [r, ...list];
+      return next.sort((a, b) => b.id - a.id);
+    });
+  }, []);
+
+  const loadMine = useCallback(async () => {
+    try {
+      const res = await fetch("/api/requests/mine", { cache: "no-store", credentials: "same-origin" });
+      if (!res.ok) return;
+      const d = await res.json().catch(() => null);
+      const list: SongRequest[] = Array.isArray(d) ? d : d?.requests ?? [];
+      setMine([...list].sort((a, b) => b.id - a.id));
+    } catch {
+      /* the next open or update refreshes it */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!auth.user) {
+      setMine([]);
+      return;
+    }
+    void loadMine();
+  }, [auth.user?.id]);
+
+  useEffect(() => {
+    if (open && auth.user) void loadMine();
+  }, [open]);
+
+  useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), []);
+
+  const dismissToast = useCallback((id: number) => {
+    window.clearTimeout(timers.current.get(id));
+    timers.current.delete(id);
+    setToasts((l) => l.filter((t) => t.id !== id));
+  }, []);
+
+  const onUpdate = (u: RequestUpdateEvent) => {
+    upsert(u.request);
+    if (!openRef.current) setUnread(true);
+    if (u.event !== "approved" && u.event !== "rejected" && u.event !== "playing") return;
+    const id = ++toastId.current;
+    setToasts((l) => [...l.slice(-3), { id, event: u.event, request: u.request }]);
+    timers.current.set(id, window.setTimeout(() => dismissToast(id), TOAST_MS));
+  };
+
+  const openRequests = (to?: RequestTab) => {
+    if (to) setTab(to);
+    else if (unreadRef.current) setTab("mine");
+    setUnread(false);
+    setOpen(true);
+  };
+
+  const close = () => setOpen(false);
+
+  return { open, tab, setTab, mine, unread, toasts, upsert, onUpdate, openRequests, close, dismissToast };
+}
+
+type RequestUi = ReturnType<typeof useRequestUi>;
+
+function RequestToasts({ ui }: { ui: RequestUi }) {
+  if (!ui.toasts.length) return null;
+  return (
+    <div className="r-toasts" aria-live="polite">
+      {ui.toasts.map((t) => {
+        const r = t.request;
+        const head = t.event === "approved" ? "Одобрено"
+          : t.event === "rejected" ? "Отклонено" : "В эфире ваша заявка!";
+        const I = t.event === "approved" ? IconCircleCheck : t.event === "rejected" ? IconBan : IconBroadcast;
+        const line = `${r.artist ? `${r.artist} — ` : ""}${r.title}`;
+        return (
+          <div key={t.id} className="r-toast" data-event={t.event}>
+            <button className="r-toast-body" type="button"
+              onClick={() => { ui.dismissToast(t.id); ui.openRequests("mine"); }}>
+              <I size={20} stroke={1.9} />
+              <span>
+                <b>{head}</b>
+                <em>{line}</em>
+                {t.event === "rejected" && r.note && <small>{r.note}</small>}
+              </span>
+            </button>
+            <button className="r-toast-x" type="button" onClick={() => ui.dismissToast(t.id)} aria-label="Закрыть">
+              <IconX size={15} />
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function RequestRow({ r, mine }: { r: SongRequest; mine: boolean }) {
+  return (
+    <li className="r-row" data-plain data-req-status={r.status}>
+      <Cover src={r.thumbnail} size={48} />
+      <div style={{ minWidth: 0 }}>
+        <b>{r.title}</b>
+        <span className="r-sub">
+          <em>{r.artist}</em>
+          {!mine && <span className="r-tag" data-req>от {r.requester_name}</span>}
+        </span>
+        {r.status === "rejected" && r.note && <span className="r-req-note">💬 {r.note}</span>}
+      </div>
+      <span className="r-row-end">
+        <span className="r-dur r-mono">{clock(r.duration)}</span>
+        <span className="r-req-status" data-status={r.status}>{requestStatusRu(r.status, mine)}</span>
+      </span>
+    </li>
+  );
+}
+
+function SongRequestModal({ data, auth, ui }: { data: NowPayload; auth: TelegramAuth; ui: RequestUi }) {
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState<SearchResult[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [sending, setSending] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const seq = useRef(0);
+
+  const queue = (data.requests ?? []).filter((r) => ACTIVE_STATUSES.includes(r.status));
+  const canLogin = auth.loaded && auth.ready;
+
+  const search = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setNotice("");
+    setError("");
+    if (!auth.user) {
+      if (canLogin) auth.openLogin();
+      else setError("Вход через Telegram сейчас недоступен.");
+      return;
+    }
+    const query = q.trim();
+    if (!query) return;
+    const mine = ++seq.current;
+    setSearching(true);
+    setResults(null);
+    try {
+      const res = await fetch(`/api/requests/search?q=${encodeURIComponent(query)}`, {
+        cache: "no-store", credentials: "same-origin",
+      });
+      const d = await res.json().catch(() => ({}));
+      if (seq.current !== mine) return;
+      if (res.status === 401) {
+        auth.openLogin();
+        return;
+      }
+      if (!res.ok) throw new Error(d?.error || "Не удалось выполнить поиск. Попробуйте ещё раз.");
+      const found: SearchResult[] = (d.results ?? []).slice(0, 5);
+      setResults(found);
+      if (!found.length) setError("Ничего не нашлось.");
+    } catch (err) {
+      if (seq.current === mine) setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq.current === mine) setSearching(false);
+    }
+  };
+
+  const order = async (r: SearchResult) => {
+    setError("");
+    setNotice("");
+    setSending(r.video_id);
+    try {
+      const res = await fetch("/api/requests", {
+        method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ video_id: r.video_id }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        auth.openLogin();
+        return;
+      }
+      if (!res.ok) throw new Error(d?.error || "Не удалось отправить заявку.");
+      if (d?.request) ui.upsert(d.request as SongRequest);
+      setNotice(d?.request?.status === "pending" ? "На проверке." : "В очереди!");
+      ui.setTab("mine");
+      setResults(null);
+      setQ("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(null);
+    }
+  };
+
+  const bot = auth.botUsername;
+  const tabs: [RequestTab, string, number][] = [
+    ["queue", "Очередь эфира", queue.length],
+    ["mine", "Мои заявки", ui.mine.length],
+  ];
+
+  return (
+    <Modal
+      opened={ui.open}
+      onClose={ui.close}
+      centered
+      size="lg"
+      radius="lg"
+      title={<span className="r-modal-title"><IconMusicPlus size={20} /> Заказать трек</span>}
+      classNames={{ content: "r-modal", header: "r-modal-head", close: "r-modal-close" }}
+    >
+      <div className="r-req-body">
+        <p className="r-req-help">
+          {bot
+            ? <>Закажите трек здесь или в <a href={`https://t.me/${bot}`} target="_blank" rel="noopener noreferrer">@{bot}</a></>
+            : "Закажите трек в эфир"}
+        </p>
+
+        <form className="r-req-form" onSubmit={search}>
+          <div className="r-req-field">
+            <input className="r-req-input" type="text" value={q} maxLength={200}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Трек, артист или ссылка YouTube…" aria-label="Поиск трека" />
+            {q && (
+              <button className="r-req-clear" type="button" aria-label="Очистить"
+                onClick={() => { seq.current += 1; setSearching(false); setQ(""); setResults(null); setError(""); setNotice(""); }}>
+                <IconX size={15} />
+              </button>
+            )}
+          </div>
+          {auth.user ? (
+            <button className="r-req-btn" type="submit" disabled={searching}>
+              {searching ? <Loader size={14} color="#03222b" /> : <IconSearch size={16} />}
+              Найти
+            </button>
+          ) : (
+            <button className="r-req-btn" type="submit" disabled={!canLogin}>
+              <IconBrandTelegram size={16} />
+              Войти
+            </button>
+          )}
+        </form>
+
+        {notice && <p className="r-req-msg" data-ok role="status">{notice}</p>}
+        {error && <p className="r-req-msg" data-err role="alert">{error}</p>}
+
+        {results && results.length > 0 && (
+          <div className="r-req-results">
+            <span className="r-req-label">Результаты поиска</span>
+            <ul className="r-list">
+            {results.map((r) => (
+              <li key={r.video_id} className="r-row" data-plain>
+                <Cover src={r.thumbnail} size={48} />
+                <div style={{ minWidth: 0 }}>
+                  <b>{r.title}</b>
+                  <span className="r-sub"><em>{r.artist}</em></span>
+                </div>
+                <span className="r-row-end">
+                  <span className="r-dur r-mono">{clock(r.duration)}</span>
+                  <button className="r-req-order" type="button" disabled={sending !== null} onClick={() => order(r)}>
+                    {sending === r.video_id ? <Loader size={12} color="#ff922b" /> : <IconMusicPlus size={14} />}
+                    Заказать
+                  </button>
+                </span>
+              </li>
+            ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="r-seg" role="tablist">
+          {tabs.map(([key, label, n]) => (
+            <button key={key} type="button" role="tab" aria-selected={ui.tab === key}
+              data-on={ui.tab === key || undefined} onClick={() => ui.setTab(key)}>
+              {label}<span className="r-mono">{n}</span>
+            </button>
+          ))}
+        </div>
+
+        {ui.tab === "queue" ? (
+          queue.length ? (
+            <ul className="r-list">{queue.map((r) => <RequestRow key={r.id} r={r} mine={false} />)}</ul>
+          ) : (
+            <p className="r-empty">Очередь пуста.</p>
+          )
+        ) : !auth.user ? (
+          <p className="r-empty">Войдите через Telegram.</p>
+        ) : ui.mine.length ? (
+          <ul className="r-list">{ui.mine.map((r) => <RequestRow key={r.id} r={r} mine />)}</ul>
+        ) : (
+          <p className="r-empty">Заявок пока нет.</p>
+        )}
+      </div>
+    </Modal>
   );
 }
 

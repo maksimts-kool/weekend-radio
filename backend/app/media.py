@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -13,11 +14,16 @@ from . import config, ytdlp
 
 log = logging.getLogger("radio.media")
 
-TARGET_LUFS = -14
-_download_sem = asyncio.Semaphore(3)
+# Mastering target, close to what YouTube Music plays at: a phone at 100% is as loud as there.
+TARGET_LUFS = -10.5
+TARGET_TP = -0.8
+TARGET_LRA = 9.0
+AUDIO_VERSION = "v2"  # bump when the mastering changes: cached songs are then re-mastered
+_download_sem = asyncio.Semaphore(2)  # few at once: encoding must not starve Liquidsoap's real-time clock
 _SILENCE_START = re.compile(r"silence_start:\s*([\d.]+)")
 _SILENCE_END = re.compile(r"silence_end:\s*([\d.]+)")
 _DURATION = re.compile(r"Duration:\s*(\d+):(\d+):([\d.]+)")
+_LOUDNORM_JSON = re.compile(r"\{[^{}]*\"input_i\"[^{}]*\}")
 
 
 class MediaError(Exception):
@@ -25,7 +31,7 @@ class MediaError(Exception):
 
 
 def audio_path(video_id: str) -> Path:
-    return config.AUDIO_DIR / f"{video_id}.opus"
+    return config.AUDIO_DIR / f"{video_id}.{AUDIO_VERSION}.opus"
 
 
 def rel(path: Path) -> str:
@@ -50,7 +56,7 @@ async def decode_mono(path: Path, sr: int = 8000):
     import numpy as np
 
     proc = await asyncio.create_subprocess_exec(
-        "ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(sr), "-f", "s16le", "-",
+        "ffmpeg", "-v", "error", "-threads", "1", "-i", str(path), "-ac", "1", "-ar", str(sr), "-f", "s16le", "-",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
     )
     data, _ = await proc.communicate()
@@ -93,7 +99,7 @@ def _ytdlp_download(video_id: str) -> Path:
 async def _silence_bounds(path: Path) -> tuple[float, float]:
     """(start, end) of the audible part, cutting leading/trailing silence."""
     code, out = await run(
-        "ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-vn",
+        "ffmpeg", "-hide_banner", "-nostats", "-threads", "1", "-i", str(path), "-vn",
         "-af", "silencedetect=noise=-50dB:d=0.4", "-f", "null", "-",
     )
     m = _DURATION.search(out)
@@ -111,21 +117,41 @@ async def _silence_bounds(path: Path) -> tuple[float, float]:
 
 
 async def _normalise(src: Path, dst: Path) -> None:
+    """Trim silence and master to TARGET_LUFS with two-pass linear EBU R128 loudnorm + limiter."""
     begin, end = await _silence_bounds(src)
     tmp = dst.with_name(dst.stem + ".part.opus")
-    args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+    source = ["-hide_banner", "-nostats", "-threads", "1"]
     if begin > 0:
-        args += ["-ss", f"{begin:.3f}"]
-    args += ["-i", str(src)]
+        source += ["-ss", f"{begin:.3f}"]
+    source += ["-i", str(src)]
     if end > begin:
-        args += ["-t", f"{end - begin:.3f}"]
-    args += [
-        "-vn",
-        "-af", f"loudnorm=I={TARGET_LUFS}:TP=-1.5:LRA=11,aresample=48000,"
-               "afade=t=in:d=0.05",
-        "-ac", "2", "-c:a", "libopus", "-b:a", "160k", str(tmp),
-    ]
-    code, out = await run(*args, timeout=900)
+        source += ["-t", f"{end - begin:.3f}"]
+    target = f"I={TARGET_LUFS}:TP={TARGET_TP}:LRA={TARGET_LRA}"
+
+    # Pass 1: measure the trimmed range.
+    _, measure_out = await run("ffmpeg", *source, "-vn", "-af", f"loudnorm={target}:print_format=json",
+                               "-f", "null", "-", timeout=900)
+    limit = 10 ** (TARGET_TP / 20.0)
+    limiter = f"alimiter=limit={limit:.4f}:level=false:attack=5:release=50"
+    af = f"loudnorm={target},{limiter},aresample=48000,afade=t=in:d=0.05"  # single pass fallback
+    m = _LOUDNORM_JSON.search(measure_out)
+    if m:
+        try:
+            st = json.loads(m.group(0))
+            if "-inf" not in str(st.get("input_i", "-inf")):
+                af = (
+                    f"loudnorm={target}:measured_I={st['input_i']}:measured_TP={st['input_tp']}:"
+                    f"measured_LRA={st['input_lra']}:measured_thresh={st['input_thresh']}:"
+                    f"offset={st['target_offset']}:linear=true,{limiter},aresample=48000,afade=t=in:d=0.05"
+                )
+        except (ValueError, KeyError):
+            pass
+
+    # Pass 2: apply and encode.
+    code, out = await run(
+        "ffmpeg", *source, "-vn", "-af", af, "-ac", "2", "-threads", "1", "-c:a", "libopus", "-b:a", "160k", "-y", str(tmp),
+        timeout=900,
+    )
     if code != 0 or not tmp.exists():
         tmp.unlink(missing_ok=True)
         raise MediaError(f"ffmpeg failed: {out.strip()[-300:]}")
@@ -142,6 +168,19 @@ async def ensure_track(video_id: str) -> tuple[Path, float]:
         if dst.exists() and dst.stat().st_size > 1000:
             return dst, await probe_duration(dst)
         t0 = time.monotonic()
+        # Songs cached with the old, quieter mastering are upgraded locally: no new download.
+        legacy = config.AUDIO_DIR / f"{video_id}.opus"
+        if legacy.exists() and legacy.stat().st_size > 1000:
+            try:
+                await _normalise(legacy, dst)
+            except MediaError as exc:
+                log.warning("Could not re-master cached %s (%s); downloading it again", video_id, exc)
+            else:
+                # Keep the legacy file: a prepared or live show may still reference it. It is pruned
+                # by cleanup_cache once unused for cache_days.
+                duration = await probe_duration(dst)
+                log.info("Re-mastered cached %s (%.0fs audio) in %.1fs", video_id, duration, time.monotonic() - t0)
+                return dst, duration
         try:
             raw = await asyncio.to_thread(_ytdlp_download, video_id)
         except Exception as exc:

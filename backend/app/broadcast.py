@@ -74,11 +74,27 @@ class Broadcaster:
         self.on_item: Callable[[str, dict], Awaitable[None]] | None = None
         self.on_end: Callable[[str, bool], Awaitable[None]] | None = None
         self.notify: Callable[[], Awaitable[None]] | None = None
+        # Listener song requests: downloaded items pushed to Liquidsoap's "requests" queue play
+        # before the next show item. They are not part of the show's timeline.
+        self.queued_requests: list[dict] = []  # waiting in Liquidsoap's queue, in order
+        self.active_request: dict | None = None  # on air right now
+        self.played_requests: list[dict] = []  # played during this show (oldest first)
+        self.on_request_started: Callable[[int, str], Awaitable[None]] | None = None
+        self.on_request_ended: Callable[[int], Awaitable[None]] | None = None
+
+    def _reset_requests(self) -> None:
+        self.queued_requests = []
+        self.active_request = None
+        self.played_requests = []
 
     # ---------------------------------------------------------------- queries
 
     def current_item(self) -> dict | None:
-        if not self.on_air or not self.timeline:
+        if not self.on_air:
+            return None
+        if self.active_request is not None:
+            return self.active_request
+        if not self.timeline:
             return None
         items = self.timeline["items"]
         return items[self.index] if 0 <= self.index < len(items) else None
@@ -140,6 +156,7 @@ class Broadcaster:
         self.peak_listeners = self.listeners
         self._ended_at_index = None
         self._lost_checks = 0
+        self._reset_requests()
         log.info("ON AIR: %s (%d items queued, starting at item %d, %.0fs in)", show_id, len(uris), start_i + 1, offset)
         await self._notify()
 
@@ -156,8 +173,25 @@ class Broadcaster:
         log.info("ON AIR (picked up after a restart): %s, item %d", show_id, self.index + 1)
         await self._notify()
 
+    async def enqueue_request(self, item: dict) -> None:
+        """Queue a downloaded listener request: it plays right after the item on air."""
+        if not (self.on_air and self.show_id):
+            raise RuntimeError("No show is on air")
+        uri = self.ls.request_uri(
+            str(config.DATA_DIR / item["file"]),
+            {"wr_show": self.show_id, "wr_request": str(item["request_id"]),
+             "title": item["title"], "artist": item["artist"]},
+        )
+        await self.ls.push_request(uri)
+        self.queued_requests.append(item)
+        log.info("Request queued: %s - %s", item["artist"], item["title"])
+        await self._notify()
+
     async def skip(self) -> None:
-        await self.ls.skip()
+        if self.active_request is not None:
+            await self.ls.skip_request()
+        else:
+            await self.ls.skip()
 
     async def stop(self) -> None:
         if not self.on_air:
@@ -172,8 +206,15 @@ class Broadcaster:
         if not self.on_air:
             return
         sid = self.show_id
+        ended = self.active_request
         self.on_air = False
         self.index = -1
+        self._reset_requests()
+        if ended is not None and self.on_request_ended:
+            try:
+                await self.on_request_ended(int(ended["request_id"]))
+            except Exception:
+                log.exception("on_request_ended failed")
         log.info("OFF AIR: %s (%s)", sid, "finished" if completed else "stopped")
         if self.on_end and sid:
             await self.on_end(sid, completed)
@@ -188,9 +229,34 @@ class Broadcaster:
 
     # ---------------------------------------------------------------- callbacks & watchdog
 
-    async def track_started(self, show_id: str, index: int, cue_in: float) -> None:
-        """Called (via HTTP) by Liquidsoap when it starts playing one of our items."""
-        if not self.on_air or show_id != self.show_id or not self.timeline:
+    async def track_started(self, show_id: str, index: int, cue_in: float, request_id: str = "") -> None:
+        """Called (via HTTP) by Liquidsoap when it starts playing one of our items or a listener request."""
+        if not self.on_air or not self.timeline or not (request_id or show_id == self.show_id):
+            return
+        # Whatever starts now ends the request that was on air (unless it is that very request).
+        prev = self.active_request
+        if prev is not None and str(prev["request_id"]) != str(request_id):
+            self.active_request = None
+            if self.on_request_ended:
+                await self.on_request_ended(int(prev["request_id"]))
+        if request_id:
+            item = next((r for r in self.queued_requests if str(r["request_id"]) == str(request_id)), None)
+            if item is None:
+                log.warning("Unknown request %s started on air; ignoring it", request_id)
+                return
+            self.queued_requests.remove(item)
+            self.active_request = item
+            item["after_index"] = self.index  # the show item it followed (for the "recent" list)
+            self.item_started = time.time() - cue_in
+            # The request pushes the rest of the show back by its length.
+            self.show_started += float(item.get("duration") or 0)
+            self.played_requests.append(item)
+            log.info("Now playing request %s: %s - %s", request_id, item["artist"], item["title"])
+            if self.on_request_started and self.show_id:
+                await self.on_request_started(int(request_id), self.show_id)
+            if self.on_item and self.show_id:
+                await self.on_item(self.show_id, item)
+            await self._notify()
             return
         items = self.timeline["items"]
         if not 0 <= index < len(items):
@@ -220,10 +286,13 @@ class Broadcaster:
         now = time.time()
         item_end = self.item_started + float(item["duration"])
         if self.index == len(items) - 1 and now > item_end + 2:
+            # A request queued behind the last item starts right after it: give it a moment.
+            if self.queued_requests and now < item_end + 20:
+                return
             await self._finish(completed=True)
             return
         expected_end = self.show_started + float(self.timeline["total"])
-        if self.index < len(items) - 1 and now < expected_end - 20 and now - self._last_queue_check > 5:
+        if self.index < len(items) - 1 and now < expected_end - 20 and now - self._last_queue_check > 15:
             self._last_queue_check = now
             await self._recover_if_lost(now)
             return

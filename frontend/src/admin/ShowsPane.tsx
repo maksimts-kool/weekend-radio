@@ -23,10 +23,7 @@ export function ShowsPane() {
       <PaneHeader title="Shows" />
       <Card withBorder padding="lg" radius="lg">
         {state.shows.length === 0 ? (
-          <Text c="dimmed">
-            No shows yet. Shows are created automatically a few hours before air time, or use
-            "Prepare next show" on the Schedule page.
-          </Text>
+          <Text c="dimmed">No shows yet.</Text>
         ) : (
           <Table.ScrollContainer minWidth={760}>
             <Table highlightOnHover verticalSpacing="sm">
@@ -74,7 +71,7 @@ function ShowRow({ show: s, onOpen }: { show: ShowSummary; onOpen: () => void })
           <EndButton show={s} />
           <Tooltip label="Delete">
             <ActionIcon variant="subtle" color="red" aria-label="Delete" onClick={() => confirmThen(
-              `Delete ${s.id}?${s.status === "live" ? " This also stops the broadcast." : ""}`, "Delete",
+              `Delete ${s.id}?${s.status === "live" ? " Stops the broadcast." : ""}`, "Delete",
               () => run(() => api(`/api/admin/shows/${s.id}`, { method: "DELETE" }), "Deleted"),
             )}>
               <IconTrash size={16} />
@@ -114,8 +111,7 @@ function EndButton({ show: s, onDone }: { show: ShowSummary; onDone?: () => void
   if (s.status !== "live" && s.status !== "stopped") return null;
   return (
     <Button size="xs" variant="default" onClick={() => confirmThen(
-      s.status === "live" ? "End this show now? The broadcast stops and listeners are disconnected."
-        : "End this show? It can no longer be continued.",
+      s.status === "live" ? "End show now?" : "End show?",
       "End show",
       () => { run(() => api(`/api/admin/shows/${s.id}/end`, { body: {} }), "Show ended"); onDone?.(); },
       s.status === "live",

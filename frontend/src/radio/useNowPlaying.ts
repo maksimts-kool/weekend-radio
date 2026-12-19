@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import type { NowPayload } from "../api";
+import type { NowPayload, SongRequest } from "../api";
+
+/** The signed-in listener's own song request was approved, declined or went on air. */
+export interface RequestUpdateEvent {
+  event: "approved" | "rejected" | "playing";
+  request: SongRequest;
+}
 
 export interface NowPlayingOptions {
+  /** Called when one of the signed-in listener's song requests changes state. */
+  onRequestUpdate?: (u: RequestUpdateEvent) => void;
   /** Reconnect when the signed-in Telegram user changes so the server binds the socket to their id. */
   reconnectKey?: number | null;
   /** Called when the signed-in user toggles a like from Telegram or another browser tab. */
@@ -10,12 +18,14 @@ export interface NowPlayingOptions {
 
 /** Live "now playing" state over WebSocket, falling back to polling while disconnected. */
 export function useNowPlaying(opts: NowPlayingOptions = {}) {
-  const { reconnectKey = null, onMyLike } = opts;
+  const { reconnectKey = null, onMyLike, onRequestUpdate } = opts;
   const [data, setData] = useState<NowPayload | null>(null);
   const [clockOffset, setClockOffset] = useState(0); // server time - local time, seconds
   const [connected, setConnected] = useState(false);
   const onMyLikeRef = useRef(onMyLike);
   onMyLikeRef.current = onMyLike;
+  const onRequestUpdateRef = useRef(onRequestUpdate);
+  onRequestUpdateRef.current = onRequestUpdate;
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -58,6 +68,8 @@ export function useNowPlaying(opts: NowPlayingOptions = {}) {
         if (d?.type === "now") apply(d);
         else if (d?.type === "my_like" && typeof d.video_id === "string") {
           onMyLikeRef.current?.(d.video_id, Boolean(d.liked));
+        } else if (d?.type === "request_update" && d.request && typeof d.event === "string") {
+          onRequestUpdateRef.current?.({ event: d.event, request: d.request });
         }
       };
       ws.onclose = () => {
@@ -70,9 +82,30 @@ export function useNowPlaying(opts: NowPlayingOptions = {}) {
       };
     };
 
+    // A tab waking up (or the network coming back) refreshes the clock and live state at once.
+    const wake = () => {
+      if (stopped) return;
+      if (ws?.readyState === WebSocket.OPEN) {
+        ws.send("ping");
+      } else {
+        void poll();
+        if (!ws || ws.readyState === WebSocket.CLOSED) {
+          window.clearTimeout(reconnectTimer);
+          connect();
+        }
+      }
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") wake();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", wake);
+
     poll();
     connect();
     return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", wake);
       stopped = true;
       ws?.close();
       stopPolling();

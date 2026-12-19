@@ -97,3 +97,58 @@ def test_piper_wav_works_across_piper_1_3_and_1_4_and_empty_text(tmp_path: Path,
     assert out2.exists() and out2.stat().st_size > 100
     tts._voice_cache.pop("ru_RU-irina-medium", None)
 
+
+
+async def _loudness(path: Path) -> float:
+    import json
+
+    from app import media
+
+    _, out = await media.run(
+        "ffmpeg", "-hide_banner", "-nostats", "-i", str(path),
+        "-af", "loudnorm=I=-10.5:TP=-0.8:LRA=9:print_format=json", "-f", "null", "-",
+    )
+    return float(json.loads(tts._LOUDNORM_JSON.search(out).group(0))["input_i"])
+
+
+def test_ensure_track_masters_two_pass_and_upgrades_legacy_cache_without_download(tmp_path: Path, monkeypatch):
+    from app import media
+
+    audio = tmp_path / "cache" / "audio"
+    audio.mkdir(parents=True)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "AUDIO_DIR", audio)
+    monkeypatch.setattr(config, "RAW_DIR", tmp_path / "cache" / "raw")
+
+    assert media.TARGET_LUFS == -10.5 and media.TARGET_TP == -0.8 and media.TARGET_LRA == 9.0
+    assert media.audio_path("abc") == audio / "abc.v2.opus"
+
+    def no_download(video_id):
+        raise AssertionError("legacy cached songs must be re-mastered locally, not downloaded")
+
+    monkeypatch.setattr(media, "_ytdlp_download", no_download)
+
+    async def run_all():
+        # An old cache entry: quiet (about -23 LUFS), the way the previous mastering left things.
+        wav = tmp_path / "song.wav"
+        sound.write_wav(wav, sound.bed(bars=12, style="deep") * 0.25)
+        legacy = audio / "abc.opus"
+        code, out = await media.run(
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(wav),
+            "-c:a", "libopus", "-b:a", "160k", str(legacy),
+        )
+        assert code == 0 and legacy.stat().st_size > 1000
+        before = await _loudness(legacy)
+        assert before < -16
+
+        path, duration = await media.ensure_track("abc")
+        assert path == audio / "abc.v2.opus" and path.exists()
+        assert legacy.exists()  # kept: a prepared or live show may still reference it
+        assert duration > 10
+        assert abs(await _loudness(path) - media.TARGET_LUFS) < 1.0
+
+        # Second call hits the new cache directly (still no download).
+        again, _ = await media.ensure_track("abc")
+        assert again == path
+
+    asyncio.run(run_all())

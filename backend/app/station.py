@@ -7,14 +7,15 @@ import html
 import json
 import logging
 import time
-from datetime import date, datetime, timedelta
+from collections import defaultdict, deque
+from datetime import date, datetime, timedelta, timezone
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from . import auth, config, db, media, rotation, telegram
+from . import auth, config, db, media, rotation, telegram, youtube
 from .broadcast import Broadcaster, Hub
 from .liquidsoap import LiquidsoapError, liquidsoap
 from .schedule import DAY_NAMES, Occurrence, current_or_next, next_after, occurrences, show_id as make_show_id
@@ -24,6 +25,20 @@ log = logging.getLogger("radio.station")
 
 LATE_START_LIMIT = 15 * 60  # starting later than this joins the show in progress instead
 REJOIN_PATIENCE = 5 * 60  # after a restart, keep trying to get a live show back on air this long
+REQUEST_WINDOW_HOURS = 6  # a listener's requests of the last N hours count against their limit
+TG_REQUEST_BURST = 6  # Telegram messages per listener per minute that are looked up as requests
+
+
+def public_request(r: dict) -> dict:
+    """A song request as listeners may see it (no listener id)."""
+    keys = ("id", "video_id", "title", "artist", "thumbnail", "duration", "requester_name", "source", "status",
+            "created_at")
+    return {k: r.get(k) for k in keys}
+
+
+def personal_request(r: dict) -> dict:
+    """A request as its own requester sees it: the public fields plus the admin's note and when it played."""
+    return {**public_request(r), "note": r.get("note") or "", "played_at": r.get("played_at")}
 
 
 def resume_point(show: dict) -> float | None:
@@ -42,6 +57,8 @@ class Station:
         self.broadcast.on_item = self._on_item
         self.broadcast.on_end = self._on_show_end
         self.broadcast.notify = self.publish
+        self.broadcast.on_request_started = self._on_request_started
+        self.broadcast.on_request_ended = self._on_request_ended
         self.scheduler = AsyncIOScheduler(
             timezone=config.TZ,
             job_defaults={"coalesce": True, "max_instances": 1, "misfire_grace_time": 600},
@@ -55,6 +72,9 @@ class Station:
         self.resuming: str | None = None  # a show that was live before a restart and is coming back
         self._rejoin_task: asyncio.Task | None = None
         self._tg_poller: asyncio.Task | None = None  # receives presses of the Telegram like button
+        self._request_tasks: set[asyncio.Task] = set()  # downloads of requests on their way to the air
+        self._baked_playing: int | None = None  # a request that is part of the show's timeline and on air
+        self._tg_request_times: dict[int, deque] = defaultdict(deque)
 
     def now(self) -> datetime:
         return datetime.now(config.TZ)
@@ -91,7 +111,11 @@ class Station:
             except LiquidsoapError as exc:
                 log.warning("%s (will retry when a show starts)", exc)
 
-        self._tg_poller = asyncio.create_task(telegram.poll_updates(self.tg_like, self.tg_start), name="telegram-poll")
+        # Requests left "playing" by a crash or restart are over.
+        for r in await db.list_requests(statuses=("playing",), limit=100):
+            await db.update_request(r["id"], status="played", played_at="now")
+        self._tg_poller = asyncio.create_task(
+            telegram.poll_updates(self.tg_like, self.tg_start, self.tg_request), name="telegram-poll")
         s = self.scheduler
         s.add_job(self.sync, IntervalTrigger(seconds=30), id="sync", next_run_time=self.now())
         s.add_job(self.broadcast.watchdog, IntervalTrigger(seconds=3), id="watchdog")
@@ -106,6 +130,8 @@ class Station:
         if self._tg_poller:
             self._tg_poller.cancel()
         for t in self.prep_tasks.values():
+            t.cancel()
+        for t in list(self._request_tasks):
             t.cancel()
 
     async def _rejoin_after_restart(self, sid: str) -> None:
@@ -156,6 +182,7 @@ class Station:
         else:
             await self.broadcast.start(sid, timeline, offset)
             log.info("Back on air after a restart: %s, %.0fs in", sid, offset)
+            await self._deliver_waiting_requests(timeline)
         self._stored_start[sid] = self.broadcast.show_started
         await db.update_show(sid, error=None)
         return True
@@ -279,10 +306,12 @@ class Station:
         if not show.get("started_at"):  # keep the original start when rejoining after a restart
             fields["started_at"] = self.now() - timedelta(seconds=offset)
         await db.update_show(show["id"], **fields)
+        await self._deliver_waiting_requests(show["timeline"])
 
     async def _on_item(self, sid: str, item: dict) -> None:
         if item.get("type") == "track" and item.get("video_id"):
             await db.record_play(item["video_id"], sid)
+        await self._track_baked_request(sid, item)
         await self._tg_on_item(sid, item)
         # Keep the stored start in step with skips, so a restart rejoins at the right item.
         started = self.broadcast.show_started
@@ -292,7 +321,234 @@ class Station:
 
     async def _on_show_end(self, sid: str, completed: bool) -> None:
         await db.update_show(sid, status="done" if completed else "stopped", ended_at="now")
+        if self._baked_playing is not None:
+            await db.update_request(self._baked_playing, status="played", played_at="now")
+            self._baked_playing = None
         await self._tg_ended(sid)
+
+    # ---------------------------------------------------------------- song requests
+
+    @staticmethod
+    def _requester_tg_id(req: dict) -> int | None:
+        rid = str(req.get("requester_id") or "")
+        if rid.startswith("tg:") and rid[3:].isdigit():
+            return int(rid[3:])
+        return None
+
+    async def _notify_requester(self, req: dict, event: str) -> None:
+        """Tell the listener who asked (open site tabs, and for approvals/rejections a Telegram DM)."""
+        tg_id = self._requester_tg_id(req)
+        if tg_id is None:
+            return
+        try:
+            await self.hub.send_to_user(
+                tg_id, {"type": "request_update", "event": event, "request": personal_request(req)})
+        except Exception:
+            log.info("Could not push the request update to user %s", tg_id, exc_info=True)
+        if event not in ("approved", "rejected"):
+            return  # "playing" is already visible in the chat's now-playing message
+        try:
+            token = str((await telegram.get_config()).get("token") or "").strip()
+            if not token:
+                return
+            song = f"🎵 <b>{telegram.esc(req.get('artist'))}</b> — «{telegram.esc(req.get('title'))}»"
+            if event == "approved":
+                where = ("Прозвучит в эфире после текущего трека." if self.broadcast.on_air
+                         else "Прозвучит в ближайшем эфире.")
+                text = f"✅ Ваша заявка одобрена!\n\n{song}\n{where}"
+            else:
+                text = f"❌ Ваша заявка отклонена.\n\n{song}"
+                if req.get("note"):
+                    text += f"\n💬 {telegram.esc(req['note'])}"
+            await telegram.call(token, "sendMessage", {
+                "chat_id": tg_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True})
+        except Exception as exc:  # a blocked bot or a network error must never fail the admin action
+            log.info("Could not send the request %s DM to %s: %s", event, tg_id, exc)
+
+    async def _on_request_started(self, req_id: int, sid: str) -> None:
+        req = await db.update_request(req_id, status="playing", show_id=sid)
+        if req:
+            await self._notify_requester(req, "playing")
+
+    async def _on_request_ended(self, req_id: int) -> None:
+        await db.update_request(req_id, status="played", played_at="now")
+
+    async def _track_baked_request(self, sid: str, item: dict) -> None:
+        """Requests made off-air are part of the show's timeline: follow them on and off the air."""
+        rid = int(item["request_id"]) if item.get("source") == "request" and item.get("request_id") else None
+        live = item is self.broadcast.active_request  # live requests have their own callbacks
+        if self._baked_playing is not None and self._baked_playing != rid:
+            await db.update_request(self._baked_playing, status="played", played_at="now")
+            self._baked_playing = None
+        if rid is not None and not live:
+            req = await db.update_request(rid, status="playing", show_id=sid)
+            self._baked_playing = rid
+            if req:
+                await self._notify_requester(req, "playing")
+
+    @staticmethod
+    def _request_item(req: dict, path, duration: float) -> dict:
+        return {
+            "type": "track", "source": "request", "section": None, "video_id": req["video_id"],
+            "title": req["title"], "artist": req["artist"], "duration": round(float(duration), 2),
+            "thumbnail": req.get("thumbnail") or "", "file": media.rel(path),
+            "requester": req.get("requester_name") or "", "request_id": req["id"],
+        }
+
+    def _spawn_request_delivery(self, req: dict) -> None:
+        task = asyncio.create_task(self._deliver_live_request(req), name=f"request-{req['id']}")
+        self._request_tasks.add(task)
+        task.add_done_callback(self._request_tasks.discard)
+
+    async def _deliver_live_request(self, req: dict) -> None:
+        """Download a request and put it in Liquidsoap's request queue (it plays after the current item)."""
+        try:
+            path, duration = await media.ensure_track(req["video_id"])
+        except media.MediaError as exc:
+            log.warning("Request %s (%s) could not be downloaded: %s", req["id"], req["video_id"], exc)
+            rejected = await db.update_request(
+                req["id"], status="rejected", note=f"Не удалось скачать трек: {exc}"[:300])
+            await self._notify_requester(rejected or {**req, "status": "rejected"}, "rejected")
+            await self.publish()
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Request %s failed", req["id"])
+            return
+        try:
+            current = await db.get_request(req["id"])
+            if not current or current["status"] != "queued":  # rejected or removed while downloading
+                return
+            await db.update_request(req["id"], duration=round(float(duration), 2))
+            await self.broadcast.enqueue_request(self._request_item(req, path, duration))
+        except (LiquidsoapError, RuntimeError) as exc:
+            # Stays "queued": it is put on air with the next show.
+            log.warning("Request %s could not be put on air now: %s", req["id"], exc)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Request %s failed", req["id"])
+
+    async def _deliver_waiting_requests(self, timeline: dict | None) -> None:
+        """Requests made since the show was built (so not in its timeline) go on air live."""
+        if not self.broadcast.on_air:
+            return
+        baked = {str(it["request_id"]) for it in (timeline or {}).get("items", []) if it.get("request_id")}
+        for req in await db.queued_requests(limit=20):
+            if str(req["id"]) not in baked:
+                self._spawn_request_delivery(req)
+
+    async def submit_request(self, *, query: str = "", video_id: str = "", user: dict | None = None,
+                             source: str = "site", is_admin: bool = False) -> dict:
+        """Take a song request. Raises ValueError with a message fit to show to the listener."""
+        def fail(ru: str, en: str) -> ValueError:
+            return ValueError(en if is_admin else ru)
+
+        settings = await db.get_settings()
+        if not is_admin and not settings.get("requests_enabled", True):
+            raise fail("Приём заявок сейчас закрыт.", "Requests are turned off in Settings.")
+        user = user or {"id": "admin", "name": "Студия"}
+        requester_id = f"tg:{user['id']}" if str(user["id"]).isdigit() else str(user["id"])
+
+        if not is_admin:
+            stats = await db.user_recent_request_stats(requester_id, REQUEST_WINDOW_HOURS)
+            max_per_user = int(settings.get("requests_max_per_user") or 0)
+            if max_per_user and stats["count"] >= max_per_user:
+                raise fail(f"Лимит заявок: не больше {max_per_user} за {REQUEST_WINDOW_HOURS} ч. Попробуйте позже.", "")
+            cooldown = int(settings.get("requests_cooldown_minutes") or 0)
+            last_at = stats.get("last_at")
+            if cooldown and last_at:
+                if last_at.tzinfo is None:
+                    last_at = last_at.replace(tzinfo=timezone.utc)
+                wait = cooldown * 60 - (datetime.now(timezone.utc) - last_at).total_seconds()
+                if wait > 0:
+                    minutes = int(wait // 60) + 1
+                    raise fail(f"Следующую заявку можно отправить через {minutes} мин.", "")
+
+        query, video_id = (query or "").strip(), (video_id or "").strip()
+        vid = video_id or youtube.parse_video_id(query)
+        if vid:
+            track = await youtube.fetch_video(vid)
+        elif query:
+            found = await youtube.search_songs(query, limit=1)
+            track = found[0] if found else None
+        else:
+            raise fail("Напишите название трека или вставьте ссылку на YouTube.",
+                       "Enter a song name or a YouTube link.")
+        if not track:
+            raise fail("Не удалось найти такой трек. Попробуйте другое название или ссылку.",
+                       "No such video was found.")
+        duration = float(track.get("duration") or 0)
+        max_seconds = int(settings.get("requests_max_seconds") or 420)
+        if duration <= 0:
+            raise fail("Этот трек нельзя поставить в эфир (прямая трансляция?).", "The video has no duration.")
+        if not is_admin and duration > max_seconds:
+            raise fail(f"Трек слишком длинный: можно заказать не больше {max_seconds // 60} мин.", "")
+        vid = track["video_id"]
+        on_air = self.broadcast.current_item() if self.broadcast.on_air else None
+        if await db.has_active_request_video(vid) or (on_air and on_air.get("video_id") == vid):
+            raise fail("Этот трек уже заказан или звучит в эфире.", "That song is already requested or on air.")
+
+        status = "queued" if is_admin or settings.get("requests_auto_approve", True) else "pending"
+        req = await db.create_request(
+            track, requester_id, str(user.get("name") or ""), source, status)
+        if status == "queued" and self.broadcast.on_air:
+            self._spawn_request_delivery(req)
+        await self.publish()
+        return req
+
+    async def approve_request(self, req_id: int) -> dict:
+        req = await db.get_request(req_id)
+        if not req:
+            raise LookupError("No such request")
+        if req["status"] != "pending":
+            raise ValueError(f"Only a pending request can be approved (this one is {req['status']}).")
+        req = await db.update_request(req_id, status="queued") or req
+        if self.broadcast.on_air:
+            self._spawn_request_delivery(req)
+        await self.publish()
+        await self._notify_requester(req, "approved")
+        return req
+
+    async def reject_request(self, req_id: int, note: str = "") -> dict:
+        req = await db.get_request(req_id)
+        if not req:
+            raise LookupError("No such request")
+        if req["status"] not in ("pending", "queued"):
+            raise ValueError(f"A {req['status']} request can't be rejected.")
+        b = self.broadcast
+        if any(str(r["request_id"]) == str(req_id) for r in b.queued_requests):
+            raise ValueError("It is already in the on-air queue: skip it when it starts instead.")
+        req = await db.update_request(req_id, status="rejected", note=note[:300]) or req
+        await self.publish()
+        await self._notify_requester(req, "rejected")
+        return req
+
+    async def tg_request(self, query: str, user: dict) -> str:
+        """A song request sent to the bot (/request, or a plain message in a private chat)."""
+        if not query.strip():
+            return "Напишите название трека или ссылку YouTube, например:\n<code>/request Daft Punk - Instant Crush</code>"
+        uid = int(user["id"])
+        now = time.monotonic()
+        times = self._tg_request_times[uid]
+        while times and times[0] < now - 60:
+            times.popleft()
+        if len(times) >= TG_REQUEST_BURST:
+            return "Слишком много сообщений. Попробуйте через минуту."
+        times.append(now)
+        try:
+            req = await self.submit_request(query=query, user=auth.tg_user_from(user), source="telegram")
+        except ValueError as exc:
+            return f"⚠️ {telegram.esc(exc)}"
+        if req["status"] == "pending":
+            where = "Заявка ждёт одобрения администратора."
+        elif self.broadcast.on_air:
+            where = "Трек прозвучит в эфире сразу после текущего трека (если заявок несколько — по очереди)."
+        else:
+            where = "Эфир сейчас не идёт: трек прозвучит в ближайшем эфире."
+        return (f"✅ Заявка принята!\n\n🎤 <b>{telegram.esc(req['artist'])}</b> — «{telegram.esc(req['title'])}»"
+                f" · {telegram.mmss(req['duration'])}\n{where}")
 
     # ---------------------------------------------------------------- Telegram
 
@@ -369,12 +625,15 @@ class Station:
         if not telegram.ready(cfg) or not tl:
             return
         index, station, size = self.broadcast.index, await self._station_name(), int(cfg.get("queue_size") or 5)
-        view = self.tg_live_view(sid, tl, index, station, size)
-        if view:
-            self.telegram.update(sid, view)
         if self._tg_timer:
             self._tg_timer.cancel()
             self._tg_timer = None
+        if item is self.broadcast.active_request:  # a live listener request: not part of the timeline
+            self.telegram.update(sid, telegram.view_song(station, self._show_date(sid), tl.get("playlist"), item, None))
+            return
+        view = self.tg_live_view(sid, tl, index, station, size)
+        if view:
+            self.telegram.update(sid, view)
         lead = int(cfg.get("queue_before_end") or 0)
         if lead and item.get("type") == "track":
             # Shortly before the song ends, add the songs coming up (half the song at most for short ones).
@@ -584,6 +843,9 @@ class Station:
         b = self.broadcast
         if not b.on_air or not b.timeline:
             return None
+        for it in (b.active_request, *b.played_requests):  # listener requests aired in this show
+            if it and it.get("video_id") == video_id:
+                return it
         return next((it for it in b.timeline["items"][:b.index + 1]
                      if it["type"] == "track" and it.get("video_id") == video_id), None)
 
@@ -625,7 +887,9 @@ class Station:
         url = str(cfg.get("site_url") or "").strip()
         link = f'\n\n🎧 <a href="{html.escape(url, quote=True)}">Открыть радио</a>' if url else ""
         return (f"👋 Привет! Это бот <b>{name}</b>.\n\n"
-                f"Чтобы отмечать любимые треки, войдите через Telegram на сайте или нажимайте ❤️ в чате эфира.{link}")
+                f"Чтобы отмечать любимые треки, войдите через Telegram на сайте или нажимайте ❤️ в чате эфира.\n\n"
+                f"🎤 Хотите услышать свою песню в эфире? Напишите <code>/request название или ссылка</code> "
+                f"— или просто отправьте название трека сообщением.{link}")
 
     # ---------------------------------------------------------------- public info
 
@@ -694,6 +958,9 @@ class Station:
             "next_show": await self.next_show_info(),
             "schedule": await self.schedule_list(),
             "timezone": config.TZ_NAME,
+            "requests_enabled": bool(settings.get("requests_enabled", True)),
+            "requests": [public_request(r) for r in
+                         await db.list_requests(statuses=("pending", "queued", "playing"), limit=20)],
         }
         if b.on_air and b.timeline:
             tl = b.timeline
@@ -702,7 +969,7 @@ class Station:
 
             def public(it: dict) -> dict:
                 keys = ("type", "kind", "title", "artist", "duration", "thumbnail", "source", "section", "start", "text",
-                        "video_id", "rank", "playlist_name")
+                        "video_id", "rank", "playlist_name", "requester", "request_id")
                 return {k: it.get(k) for k in keys}
 
             payload["show"] = {
@@ -710,9 +977,18 @@ class Station:
                 "extra_playlists": tl.get("extra_playlists") or [], "mode": tl["mode"],
                 "started_at": b.show_started, "total": tl["total"], "sections": tl["sections"],
             }
-            payload["now"] = {**public(items[idx]), "index": idx, "started_at": b.item_started}
-            payload["up_next"] = [public(it) for it in items[idx + 1:] if it["type"] == "track"][:4]
-            payload["recent"] = [public(it) for it in reversed(items[:max(idx, 0)]) if it["type"] == "track"][:5]
+            current = b.current_item() or items[idx]
+            payload["now"] = {**public(current), "index": idx, "started_at": b.item_started}
+            payload["up_next"] = ([public(r) for r in b.queued_requests]
+                                  + [public(it) for it in items[idx + 1:] if it["type"] == "track"])[:6]
+            # Songs that aired before: show tracks and requests in the order they played. A request
+            # remembers the show item it followed; the show item on air before it counts as played.
+            played_to = idx + 1 if b.active_request is not None else max(idx, 0)
+            aired = [((i, 0), public(it)) for i, it in enumerate(items[:played_to]) if it["type"] == "track"]
+            aired += [((int(r.get("after_index", idx)), 1), public(r))
+                      for r in b.played_requests if r is not b.active_request]
+            aired.sort(key=lambda p: p[0], reverse=True)
+            payload["recent"] = [it for _, it in aired][:5]
             shown = [it["video_id"] for it in [payload["now"], *payload["up_next"], *payload["recent"]] if it.get("video_id")]
             payload["likes"] = await db.like_counts(shown)
         return payload

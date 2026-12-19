@@ -22,18 +22,11 @@ export function AdditionalPlaylistsPane() {
   return (
     <Stack gap="lg">
       <PaneHeader title="Additional playlists" />
-      <Text size="sm" c="dimmed" mt={-8} maw={820}>
-        Add YouTube Music playlists and choose which broadcast days they play on and what share (%) of the live show
-        they take. Songs rotate least recently aired first and are split evenly across the show's sections.
-      </Text>
-
       <AddPlaylistCard />
 
       {playlists.length === 0 ? (
         <Card withBorder padding="lg" radius="lg">
-          <Text size="sm" c="dimmed">
-            No additional playlists yet. Paste a YouTube Music playlist link above to add one.
-          </Text>
+          <Text size="sm" c="dimmed">No additional playlists yet.</Text>
         </Card>
       ) : (
         <Stack gap="md">

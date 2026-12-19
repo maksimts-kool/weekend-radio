@@ -119,14 +119,14 @@ function AirNow() {
   const goLive = (e: FormEvent) => {
     e.preventDefault();
     run(() => api("/api/admin/live/start", { body: { day, duration_min: Number(duration) || 120 } }),
-      "Preparing the show. It will go on air as soon as it's ready.");
+      "Preparing show…");
   };
 
   return (
     <Card withBorder padding="lg" radius="lg">
       <Group justify="space-between" mb="md">
         <Title order={4}>Air now</Title>
-        {onAir && <Text size="sm" c="dimmed">Stop the current broadcast to air something else</Text>}
+        {onAir && <Text size="sm" c="dimmed">Stop live show first</Text>}
       </Group>
 
       <div className="rows">
@@ -154,10 +154,7 @@ function AirNow() {
         )}
 
         <form className="row" onSubmit={goLive}>
-          <Text fw={600} mb={4}>{stopped ? "Or start a new show" : "Start a new show"}</Text>
-          <Text size="sm" c="dimmed" mb="md">
-            Builds a show from a day's playlist and puts it on air as soon as it's ready. Use a short length for a quick test.
-          </Text>
+          <Text fw={600} mb="md">{stopped ? "Or start a new show" : "Start a new show"}</Text>
           <Flex gap="md" align="flex-end" wrap="wrap">
             <Stack gap={4}>
               <Text size="sm" fw={500}>Day</Text>

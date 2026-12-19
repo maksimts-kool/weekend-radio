@@ -163,7 +163,7 @@ def _extra_playlists_line(extra_playlists: list[dict] | None) -> str | None:
 
 
 def _song_line(n: int, it: dict) -> str:
-    mark = {"extra": " 🎶", "related": " ✨", "favorites": " ❤️"}.get(it.get("source") or "", "")
+    mark = {"extra": " 🎶", "related": " ✨", "favorites": " ❤️", "request": " 🎤"}.get(it.get("source") or "", "")
     return f"{n}. {esc(cut(it.get('artist'), 40))} — {esc(cut(it.get('title'), 60))}{mark}"
 
 
@@ -245,6 +245,9 @@ def view_song(station: str, day: date, playlist: dict | None, item: dict, sectio
     if item.get("source") == "favorites":
         rank = item.get("rank")
         origin = "❤️ <i>Любимое слушателей" + (f" · №{rank} по лайкам" if rank else "") + "</i>"
+    elif item.get("source") == "request":
+        req = item.get("requester") or ""
+        origin = f"🎤 <i>По заявке слушателя{f' · {esc(cut(req, 40))}' if req else ''}</i>"
     elif item.get("source") == "extra":
         name = item.get("playlist_name") or (section or {}).get("subtitle") or ""
         origin = f"🎶 <i>Доп. плейлист «{esc(cut(name, 60))}»</i>" if name else "🎶 <i>Доп. плейлист</i>"
@@ -597,6 +600,7 @@ async def play_through(cfg: dict, views: list[dict], pause: float = 5.0) -> None
 UPDATE_TYPES = ["message", "channel_post", "my_chat_member", "chat_member", "callback_query"]
 OnLike = Callable[[str, dict], Awaitable[str]]  # (video id, Telegram user) -> the answer shown to them
 OnStart = Callable[[str, dict], Awaitable[str]]  # (/start payload, Telegram user) -> reply in private chat
+OnRequest = Callable[[str, dict], Awaitable[str]]  # (song name or link, Telegram user) -> HTML reply
 _poll: dict[str, Any] = {"ok": False, "token": "", "bot_username": "", "error": "", "recent": deque(maxlen=300)}
 
 
@@ -631,8 +635,42 @@ def _private_start(u: dict) -> tuple[dict, str] | None:
     return msg, (parts[1].strip() if len(parts) > 1 else "")
 
 
-async def poll_updates(on_like: OnLike, on_start: OnStart | None = None) -> None:
-    """Long-poll Telegram for like presses and private /start login confirmations."""
+_REQUEST_COMMANDS = {"/request", "/req", "/заказ"}
+
+
+def _request_message(u: dict, bot_user: str, group_chat_id: str) -> tuple[dict, str] | None:
+    """(message, query) when ``u`` is a song request, else None.
+
+    ``/request``, ``/req`` or ``/заказ`` (optionally ``@bot``) count in private chats and in the
+    station's group (or in any group when addressed to this bot by name). In a private chat a plain
+    message, or a YouTube link, is a request as well. The query is "" for a bare command.
+    """
+    msg = u.get("message")
+    if not isinstance(msg, dict):
+        return None
+    text = str(msg.get("text") or "").strip()
+    if not text:
+        return None
+    chat = msg.get("chat") or {}
+    private = chat.get("type") == "private"
+    if not text.startswith("/"):
+        return (msg, text) if private else None
+    parts = text.split(None, 1)
+    command, _, target = parts[0].partition("@")
+    if command.lower() not in _REQUEST_COMMANDS:
+        return None
+    if target and bot_user and target.lower() != bot_user.lower():
+        return None  # meant for another bot
+    query = parts[1].strip() if len(parts) > 1 else ""
+    if private or target:
+        return msg, query
+    if group_chat_id and str(chat.get("id")) == group_chat_id:
+        return msg, query
+    return None
+
+
+async def poll_updates(on_like: OnLike, on_start: OnStart | None = None, on_request: OnRequest | None = None) -> None:
+    """Long-poll Telegram for like presses, private /start login confirmations and song requests."""
     offset, warned, first = 0, "", True
     while True:
         cfg = await get_config()
@@ -683,7 +721,39 @@ async def poll_updates(on_like: OnLike, on_start: OnStart | None = None) -> None
             elif on_start and (start := _private_start(u)) is not None:
                 await _handle_start(cfg, start[0], start[1], on_start)
             else:
-                _poll["recent"].append(u)
+                if on_request and (req := _request_message(u, _poll["bot_username"], str(cfg.get("chat_id") or "").strip())):
+                    await _handle_request(cfg, req[0], req[1], on_request)
+                _poll["recent"].append(u)  # group messages also feed the chat picker
+
+
+async def _handle_request(cfg: dict, msg: dict, query: str, on_request: OnRequest) -> None:
+    user = msg.get("from") or {}
+    chat_id = (msg.get("chat") or {}).get("id")
+    if not chat_id or not user.get("id") or user.get("is_bot"):
+        return
+    try:
+        reply = await on_request(query, user)
+    except Exception:
+        log.exception("Telegram song request failed")
+        reply = "Не получилось принять заявку. Попробуйте ещё раз чуть позже."
+    if not reply:
+        return
+    data: dict[str, Any] = {
+        "chat_id": chat_id, "text": reply, "parse_mode": "HTML", "disable_web_page_preview": True,
+        "reply_to_message_id": msg["message_id"],
+    }
+    if msg.get("message_thread_id"):  # keep the answer in the same topic of a forum group
+        data["message_thread_id"] = msg["message_thread_id"]
+    try:
+        try:
+            await call(cfg["token"], "sendMessage", data)
+        except TelegramError as exc:
+            if "message_thread_id" not in data or "thread" not in str(exc).lower():
+                raise
+            data.pop("message_thread_id")  # not a forum topic after all
+            await call(cfg["token"], "sendMessage", data)
+    except TelegramError as exc:
+        log.info("Telegram: could not answer a song request: %s", exc)
 
 
 async def _handle_start(cfg: dict, msg: dict, payload: str, on_start: OnStart) -> None:

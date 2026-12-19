@@ -43,37 +43,26 @@ export function FavoritesPane() {
           Save
         </Button>
       </PaneHeader>
-      <Text size="sm" c="dimmed" mt={-8}>
-        Listeners sign in with Telegram on the radio page (or tap the like button in the Telegram group chat) to like
-        a song that is playing or has just played — one vote per Telegram account across both places. Each show ends
-        with a section of the most liked songs; they leave the playlist for that night, and the rest of the show is
-        planned around them.
-      </Text>
-
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg">
         <Card withBorder padding="lg" radius="lg">
           <Stack gap="sm">
             <Title order={4}>Which songs play</Title>
             <SimpleGrid cols={2}>
-              <NumberInput label="Likes a song needs" description="To be played" min={1} max={1000} value={form.favorites_min_likes}
+              <NumberInput label="Likes a song needs" min={1} max={1000} value={form.favorites_min_likes}
                 onChange={(v) => set("favorites_min_likes", toNumber(v, 1))} />
-              <NumberInput label="Count likes from (days)" description="The last N days; 0 = all time" min={0} max={3650}
+              <NumberInput label="Count likes from (days)" description="0 = all time" min={0} max={3650}
                 value={form.favorites_days} onChange={(v) => set("favorites_days", toNumber(v, 0))} />
-              <NumberInput label="Rest after airing (days)" description="0 = can play every show" min={0} max={365}
+              <NumberInput label="Rest after airing (days)" description="0 = off" min={0} max={365}
                 value={form.favorites_rest_days} onChange={(v) => set("favorites_rest_days", toNumber(v, 0))} />
-              <NumberInput label="Songs per artist" description="In one section" min={1} max={20}
+              <NumberInput label="Songs per artist" min={1} max={20}
                 value={form.favorites_max_per_artist} onChange={(v) => set("favorites_max_per_artist", toNumber(v, 2))} />
             </SimpleGrid>
             <Select label="Order" allowDeselect={false} value={form.favorites_order}
               onChange={(v) => v && set("favorites_order", v as FavForm["favorites_order"])}
               data={[
-                { value: "countdown", label: "Countdown: the most liked song plays last" },
+                { value: "countdown", label: "Countdown: most liked last" },
                 { value: "top", label: "Most liked first" },
               ]} />
-            <Text size="xs" c="dimmed">
-              "Rest" counts every airing, in any section, so the same hits don't come back every night. The
-              announcement before the section is on Settings → Announcement scripts.
-            </Text>
           </Stack>
         </Card>
 
@@ -84,10 +73,7 @@ export function FavoritesPane() {
               const m = state.days[d].favorites_min;
               return [d, `${DAY_LABEL[d]}: ${m ? `${m} min` : "off"}`];
             })} />
-            <Text size="sm" c="dimmed">
-              Set on the Schedule page ("Most favorited, min"). At most half of the show; with too few liked songs
-              the section is shorter or left out, and the playlist fills the time.
-            </Text>
+            <Text size="sm" c="dimmed">Set per day in Schedule.</Text>
             <Group gap="xl" mt="xs">
               <div>
                 <Text fz={28} fw={700} ff="monospace">{ready.length}</Text>
@@ -112,9 +98,7 @@ export function FavoritesPane() {
           <Text size="sm" c="dimmed">Likes counted from {windowLabel}</Text>
         </Group>
         {songs.length ? <FavoritesTable songs={songs} /> : (
-          <Text size="sm" c="dimmed">
-            No likes yet. They appear here once listeners press the heart while a show is on air.
-          </Text>
+          <Text size="sm" c="dimmed">No likes yet.</Text>
         )}
       </Card>
     </Stack>

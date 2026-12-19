@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  Anchor, Box, Button, Card, Checkbox, Divider, Group, NumberInput, Select, SimpleGrid, Stack, Switch, Text, TextInput, Title,
+  Box, Button, Card, Checkbox, Divider, Group, NumberInput, Select, SimpleGrid, Stack, Switch, Text, TextInput, Title,
 } from "@mantine/core";
 import { api, DAY_LABEL, DAYS, type DayConfig, type DayName } from "../api";
 import { dayMonthOf, timeOf } from "../format";
@@ -17,11 +17,6 @@ export function SchedulePane() {
       <PaneHeader title="Schedule">
         <Text size="sm" c="dimmed">Times are in {state.timezone}</Text>
       </PaneHeader>
-      <Text size="sm" c="dimmed" mt={-8}>
-        Shorter playlists are filled with related songs: the show alternates playlist and related sections of even
-        length. Sections sets how many of each. Manage extra playlists per day on{" "}
-        <Anchor href="#extras" size="sm">Additional playlists</Anchor>.
-      </Text>
       <Box style={{
         display: "grid",
         gap: "var(--mantine-spacing-lg)",
@@ -74,7 +69,7 @@ function DayCard({ day }: { day: DayName }) {
               ...extras.map((ep): ["time", string] => ["time", `+ ${ep.name || "Extra"} (${ep.share_pct}%)`]),
             ]} />
           ) : (
-            <Text size="sm" c="dimmed">No playlist yet. Add one on the Playlists page.</Text>
+            <Text size="sm" c="dimmed">No playlist yet.</Text>
           )}
           {res?.note && <Text size="xs" c="yellow" mt={6}>{res.note}</Text>}
         </Box>

@@ -20,10 +20,8 @@ export function PlaylistsPane() {
     <Stack gap="lg">
       <PaneHeader title="Playlists" />
       <Card withBorder padding="lg" radius="lg">
-        <Text c="dimmed" size="sm" mb="lg" maw={820}>
-          One playlist per two-month period. <b>Friday</b> plays the current period, <b>Saturday</b> the one before,
-          <b> Sunday</b> the one before that. When a new period starts, add its playlist and every day moves one step back.
-          Until you add it, the newest playlist you have counts as current.
+        <Text c="dimmed" size="sm" mb="lg">
+          Two-month rotation: Friday = current, Saturday = −1, Sunday = −2.
         </Text>
         <div className="rows">
           {keys.map((k) => (
@@ -83,7 +81,7 @@ function LibraryRow({ period, label, entry, current, future }: {
                 <Text fw={600} truncate>{entry.name || "Playlist"}</Text>
                 <Text size="sm" c="dimmed">
                   {entry.track_count ? `${entry.track_count} songs · ${minutes(entry.duration)}` : "Not checked yet"}
-                  {entry.duration > 2.2 * 3600 && " · longer than a show: songs rotate week to week"}
+                  {entry.duration > 2.2 * 3600 && " · rotates"}
                 </Text>
               </Box>
               <Group gap={4} wrap="nowrap">
@@ -104,12 +102,12 @@ function LibraryRow({ period, label, entry, current, future }: {
               </Group>
             </Group>
           ) : (
-            <Text size="sm" c="dimmed">No playlist for this period yet.</Text>
+            <Text size="sm" c="dimmed">Empty</Text>
           )}
           <form onSubmit={(e) => { e.preventDefault(); save(); }}>
             <Group gap="xs" wrap="nowrap">
               <TextInput style={{ flex: 1 }} size="sm" value={url} onChange={(e) => setUrl(e.currentTarget.value)}
-                placeholder={entry ? "Replace with another playlist link…" : "Paste a YouTube Music playlist link…"} />
+                placeholder={"YouTube Music playlist link…"} />
               <Button size="sm" type="submit" disabled={!url.trim()} loading={busy}>Save</Button>
             </Group>
           </form>

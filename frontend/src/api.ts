@@ -9,7 +9,10 @@ export interface Item {
   artist: string;
   duration: number;
   thumbnail?: string;
-  source?: "playlist" | "extra" | "related" | "favorites";
+  source?: "playlist" | "extra" | "related" | "favorites" | "request";
+  /** Listener who requested the song when source === "request". */
+  requester?: string;
+  request_id?: number;
   section: number;
   start: number;
   text?: string;
@@ -24,7 +27,7 @@ export interface Item {
 
 export interface Section {
   index: number;
-  kind: "playlist" | "extra" | "related" | "favorites";
+  kind: "playlist" | "extra" | "related" | "favorites" | "requests";
   title: string;
   subtitle: string;
   seeds: string[];
@@ -112,6 +115,23 @@ export interface PlaylistInfo {
   rotating: boolean;
 }
 
+export interface SongRequest {
+  id: number;
+  video_id: string;
+  title: string;
+  artist: string;
+  thumbnail: string;
+  duration: number;
+  requester_id?: string;
+  requester_name: string;
+  source: "site" | "telegram" | "admin";
+  status: "pending" | "queued" | "playing" | "played" | "rejected";
+  show_id?: string;
+  note?: string;
+  created_at: string;
+  played_at?: string | null;
+}
+
 export interface NowPayload {
   type: "now";
   station: { name: string; tagline: string };
@@ -138,6 +158,9 @@ export interface NowPayload {
   recent?: Item[];
   /** Likes of the songs above, by video id. */
   likes?: Record<string, number>;
+  requests_enabled?: boolean;
+  /** Active listener requests (pending, queued, playing). */
+  requests?: SongRequest[];
 }
 
 export interface TelegramUser {
@@ -180,6 +203,12 @@ export interface Settings {
   favorites_rest_days: number;
   favorites_max_per_artist: number;
   favorites_order: "countdown" | "top";
+  no_repeat_days: number;
+  requests_enabled: boolean;
+  requests_auto_approve: boolean;
+  requests_max_per_user: number;
+  requests_max_seconds: number;
+  requests_cooldown_minutes: number;
   templates: Record<string, string>;
 }
 
@@ -333,6 +362,7 @@ export interface AdminState {
   settings: Settings;
   defaults: { templates: Record<string, string>; jingles: string };
   favorites: FavoriteSong[];
+  requests: SongRequest[];
   days: Record<DayName, DayConfig>;
   extra_playlists: ExtraPlaylistRecord[];
   resolved: Record<DayName, Resolved | null>;

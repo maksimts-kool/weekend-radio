@@ -212,8 +212,8 @@ async def _mixed_piper_wav(text: str, voice: str, cyrillic_voice: str, out: Path
         chain += "".join(f"[a{i}]" for i in range(len(parts))) + f"concat=n={len(parts)}:v=0:a=1[out]"
         args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
         for part in parts:
-            args += ["-i", str(part)]
-        code, msg = await run(*args, "-filter_complex", chain, "-map", "[out]", str(out))
+            args += ["-threads", "1", "-i", str(part)]
+        code, msg = await run(*args, "-filter_complex", chain, "-map", "[out]", "-threads", "1", str(out))
         if code != 0:
             raise MediaError(f"joining voices failed: {msg.strip()[-200:]}")
     finally:
@@ -255,7 +255,7 @@ async def speech_wav(
 # ---------------------------------------------------------------- production
 
 _AUDIO_EXT = ("mp3", "wav", "ogg", "opus", "m4a", "flac")
-MIX_VERSION = 10  # bump when the mix below changes, so cached announcements are re-rendered
+MIX_VERSION = 11  # bump when the mix below changes, so cached announcements are re-rendered
 
 
 def voice_fx(voice: str = "") -> str:
@@ -331,8 +331,8 @@ async def _encode(
     codec = ["-c:a", "libopus", "-b:a", "160k"] if dst.suffix == ".opus" else ["-c:a", "libmp3lame", "-b:a", "192k"]
     try:
         code, out = await run(
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args,
-            "-filter_complex", chain, "-map", "[out]", "-ac", "2", "-ar", "48000",
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-threads", "1", *args,
+            "-filter_complex", chain, "-map", "[out]", "-ac", "2", "-ar", "48000", "-threads", "1",
             "-c:a", "pcm_f32le", str(mix_wav),
         )
         if code != 0 or not mix_wav.exists():
@@ -340,7 +340,7 @@ async def _encode(
 
         # Pass 1: measure true integrated loudness so linear gain preserves fade-in/out shapes cleanly
         _, measure_out = await run(
-            "ffmpeg", "-hide_banner", "-nostats", "-i", str(mix_wav),
+            "ffmpeg", "-hide_banner", "-nostats", "-threads", "1", "-i", str(mix_wav),
             "-af", f"loudnorm=I={target_i}:TP={target_tp}:LRA={lra}:print_format=json",
             "-f", "null", "-",
         )
@@ -362,8 +362,8 @@ async def _encode(
                 pass
 
         code, out = await run(
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(mix_wav),
-            "-af", af, "-ac", "2", *codec, str(tmp_dst),
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-threads", "1", "-i", str(mix_wav),
+            "-af", af, "-ac", "2", "-threads", "1", *codec, str(tmp_dst),
         )
         if code != 0 or not tmp_dst.exists():
             raise MediaError(f"ffmpeg failed mastering voice: {out.strip()[-300:]}")
@@ -417,7 +417,7 @@ async def render_announcement(text: str, settings: dict, out_path: Path | None =
                 "[v][bedout]amix=inputs=2:normalize=0:duration=longest[out]"
             )
             await _encode(["-i", str(wav), "-stream_loop", "-1", "-i", str(bed)], chain, dst,
-                          target_i=-15.0, target_tp=-1.5, lra=9.0)
+                          target_i=-11.0, target_tp=-1.0, lra=9.0)
         else:
             chain = (
                 f"[0:a]aresample=48000,aformat=channel_layouts=mono,{vfx},"
@@ -425,7 +425,7 @@ async def render_announcement(text: str, settings: dict, out_path: Path | None =
                 "[vwet0]highpass=f=250,lowpass=f=3600,adelay=17|23,volume=0.06[vwet];"
                 "[vdry][vwet]amix=inputs=2:normalize=0,apad=pad_dur=0.6[out]"
             )
-            await _encode(["-i", str(wav)], chain, dst, target_i=-15.5, target_tp=-1.5, lra=7.0)
+            await _encode(["-i", str(wav)], chain, dst, target_i=-11.2, target_tp=-1.0, lra=7.0)
     finally:
         wav.unlink(missing_ok=True)
     return dst, await probe_duration(dst)
@@ -512,7 +512,7 @@ async def render_jingle(
                 "[bgd][v][t]amix=inputs=3:normalize=0:duration=longest[out]"
             )
             inputs = ["-i", str(wav), "-i", str(sfx_wav)]
-        await _encode(inputs, chain, dst, target_i=-13.8, target_tp=-1.2, lra=8.0)
+        await _encode(inputs, chain, dst, target_i=-10.2, target_tp=-0.8, lra=8.0)
     finally:
         wav.unlink(missing_ok=True)
         sfx_wav.unlink(missing_ok=True)

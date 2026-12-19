@@ -20,7 +20,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from . import auth, config, db, favorites, logbuf, net, recommend, rotation, sound, telegram, tts, youtube
 from .liquidsoap import liquidsoap
 from .schedule import DAY_NAMES, occurrences
-from .station import Station, resume_point
+from .station import Station, personal_request, public_request, resume_point
 
 logbuf.setup_logging()
 log = logging.getLogger("radio.web")
@@ -243,6 +243,73 @@ async def like(request: Request) -> dict:
     return {"video_id": video_id, "liked": liked, "count": count}
 
 
+# ---------------------------------------------------------------- song requests
+
+REQUEST_SEARCH_BURST = 20  # searches per listener per minute
+REQUEST_BURST = 10  # request submissions per listener per minute
+_request_searches: dict[str, deque] = defaultdict(deque)
+_request_posts: dict[str, deque] = defaultdict(deque)
+
+
+@app.get("/api/requests")
+async def api_requests() -> dict:
+    settings = await db.get_settings()
+    rows = await db.list_requests(statuses=("pending", "queued", "playing", "played"), limit=30)
+    return {
+        "enabled": bool(settings.get("requests_enabled", True)),
+        "auto_approve": bool(settings.get("requests_auto_approve", True)),
+        "max_seconds": int(settings.get("requests_max_seconds") or 0),
+        "max_per_user": int(settings.get("requests_max_per_user") or 0),
+        "requests": [public_request(r) for r in rows],
+    }
+
+
+@app.get("/api/requests/mine")
+async def api_requests_mine(request: Request) -> dict:
+    user = _tg_user(request)
+    if not user:
+        return {"requests": []}
+    return {"requests": [personal_request(r) for r in await db.list_user_requests(f"tg:{user['id']}", limit=25)]}
+
+
+@app.get("/api/requests/search")
+async def api_requests_search(request: Request, q: str = "") -> dict:
+    user = _tg_user(request)
+    if not user:
+        raise HTTPException(401, "Войдите через Telegram, чтобы заказывать треки.")
+    if not _rate_ok(_request_searches, f"tg:{user['id']}", REQUEST_SEARCH_BURST):
+        raise HTTPException(429, "Слишком много запросов. Попробуйте через минуту.")
+    q = q.strip()[:200]
+    if not q:
+        return {"results": []}
+    vid = youtube.parse_video_id(q)
+    if vid:
+        found = await youtube.fetch_video(vid)
+        return {"results": [found] if found else []}
+    return {"results": await youtube.search_songs(q, limit=5)}
+
+
+@app.post("/api/requests")
+async def api_requests_submit(request: Request) -> dict:
+    user = _tg_user(request)
+    if not user:
+        raise HTTPException(401, "Войдите через Telegram, чтобы заказывать треки.")
+    data = await body(request)
+    video_id = str(data.get("video_id") or "").strip()
+    query = str(data.get("query") or "").strip()[:200]
+    if video_id and not _VIDEO_ID.match(video_id):
+        raise HTTPException(400, "Bad song")
+    if not video_id and not query:
+        raise HTTPException(400, "Выберите трек или введите название.")
+    if not _rate_ok(_request_posts, f"tg:{user['id']}", REQUEST_BURST):
+        raise HTTPException(429, "Слишком много заявок. Попробуйте через минуту.")
+    try:
+        req = await station.submit_request(video_id=video_id, query=query, user=user, source="site")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    return {"request": req}
+
+
 @app.post("/api/internal/track")
 async def liquidsoap_track(request: Request) -> dict:
     """Liquidsoap's track-change callback (see liquidsoap/radio.liq)."""
@@ -252,11 +319,13 @@ async def liquidsoap_track(request: Request) -> dict:
         raise HTTPException(403, "Bad token")
     data = await body(request)
     try:
-        index = int(data.get("index", -1))
+        raw_index = data.get("index")
+        index = int(raw_index) if raw_index not in (None, "") else -1  # listener requests have no show index
         cue = float(data.get("cue_in") or 0)
     except ValueError:
         raise HTTPException(400, "Bad payload")
-    await station.broadcast.track_started(str(data.get("show") or ""), index, cue)
+    await station.broadcast.track_started(
+        str(data.get("show") or ""), index, cue, request_id=str(data.get("request_id") or ""))
     return {"ok": True}
 
 
@@ -306,6 +375,7 @@ async def admin_state(request: Request) -> dict:
         "settings": settings,
         "defaults": {"templates": db.DEFAULT_TEMPLATES, "jingles": db.DEFAULT_JINGLES},
         "favorites": await favorites.ranking(settings, now, 100),
+        "requests": await db.list_requests(limit=100),
         "days": days,
         "extra_playlists": await db.get_extra_playlists(),
         "resolved": resolved,
@@ -351,7 +421,7 @@ async def put_settings(request: Request) -> dict:
             patch[key] = str(data[key]).strip()[:200]
     if "jingles" in data:
         patch["jingles"] = str(data["jingles"])[:4000]
-    for key in ("music_bed", "related_listenbrainz", "related_deezer"):
+    for key in ("music_bed", "related_listenbrainz", "related_deezer", "requests_enabled", "requests_auto_approve"):
         if key in data:
             patch[key] = bool(data[key])
     if "related_youtube_mix" in data:
@@ -374,6 +444,7 @@ async def put_settings(request: Request) -> dict:
         patch["tts_engine"] = "espeak" if data["tts_engine"] == "espeak" else "piper"
     limits = {
         "prep_lead_minutes": (20, 1440, "Preparation lead time"),
+        "no_repeat_days": (0, 365, "No-repeat window (days)"),
         "related_max_per_artist": (1, 10, "Songs per artist"),
         "related_min_seconds": (30, 600, "Shortest related song"),
         "related_max_seconds": (60, 1800, "Longest related song"),
@@ -383,6 +454,9 @@ async def put_settings(request: Request) -> dict:
         "favorites_days": (0, 3650, "Count likes from the last days"),
         "favorites_rest_days": (0, 365, "Days before a favorite plays again"),
         "favorites_max_per_artist": (1, 20, "Favorites per artist"),
+        "requests_max_per_user": (1, 20, "Requests per listener"),
+        "requests_max_seconds": (60, 1800, "Longest requested song"),
+        "requests_cooldown_minutes": (0, 1440, "Minutes between a listener's requests"),
     }
     for key, (lo, hi, name) in limits.items():
         if key in data:
@@ -784,6 +858,54 @@ async def clear_favorite(video_id: str) -> dict:
     """Remove every like of a song."""
     await db.clear_likes(video_id)
     await station.liked(video_id)
+    return {"ok": True}
+
+
+# ====================================================================== admin: song requests
+
+
+@app.post("/api/admin/requests", dependencies=[Depends(require_admin)])
+async def admin_add_request(request: Request) -> dict:
+    data = await body(request)
+    try:
+        req = await station.submit_request(
+            video_id=str(data.get("video_id") or "").strip(), query=str(data.get("query") or "").strip()[:200],
+            source="admin", is_admin=True)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"request": req}
+
+
+@app.post("/api/admin/requests/{req_id}/approve", dependencies=[Depends(require_admin)])
+async def admin_approve_request(req_id: int) -> dict:
+    try:
+        return {"request": await station.approve_request(req_id)}
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@app.post("/api/admin/requests/{req_id}/reject", dependencies=[Depends(require_admin)])
+async def admin_reject_request(req_id: int, request: Request) -> dict:
+    try:
+        data = await request.json()
+    except ValueError:
+        data = {}
+    note = str(data.get("note") or "").strip() if isinstance(data, dict) else ""
+    try:
+        req = await (station.reject_request(req_id, note) if note else station.reject_request(req_id))
+        return {"request": req}
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@app.delete("/api/admin/requests/{req_id}", dependencies=[Depends(require_admin)])
+async def admin_delete_request(req_id: int) -> dict:
+    await db.delete_request(req_id)
+    await station.publish()
     return {"ok": True}
 
 

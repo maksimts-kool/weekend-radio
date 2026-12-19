@@ -13,11 +13,12 @@ const TEMPLATE_LABELS: Record<string, string> = {
   extra: "Additional playlist section",
   related: "Related songs section",
   favorites: "Most favorited section",
+  requests: "Listener requests section",
   break: "Station break (playlist-only shows)",
   outro: "Outro (end of the show)",
 };
 const PLACEHOLDERS = ["station", "greeting", "weekday", "weekday_on", "daypart", "this_daypart", "duration", "playlist",
-  "extra_playlist", "period", "plus_extra", "plus_related", "plus_favorites", "first_title", "first_artist", "seeds",
+  "extra_playlist", "period", "plus_extra", "plus_related", "plus_favorites", "plus_requests", "first_title", "first_artist", "seeds",
   "next_show", "next_show_line", "tagline"];
 const isRussianVoice = (v: string) => /^(ru|uk|be|bg|sr|mk|kk)_/.test(v);
 
@@ -112,7 +113,7 @@ export function SettingsPane() {
             <Title order={4}>Station</Title>
             <TextInput label="Name" maxLength={200} value={form.station_name}
               onChange={(e) => set("station_name", e.currentTarget.value)} />
-            <TextInput label="How the announcer says it" description="Used for {station} in scripts and jingles"
+            <TextInput label="How the announcer says it" description="Used for {station}"
               maxLength={200} value={form.station_spoken} onChange={(e) => set("station_spoken", e.currentTarget.value)} />
             <TextInput label="Tagline" maxLength={200} value={form.tagline}
               onChange={(e) => set("tagline", e.currentTarget.value)} />
@@ -121,7 +122,7 @@ export function SettingsPane() {
               {num("cache_days", "Keep audio cache (days)", 1, 365)}
             </SimpleGrid>
 
-            <Text size="xs" c="dimmed">The stream is 192 kbps MP3; change it in <Code>liquidsoap/radio.liq</Code>.</Text>
+            <Text size="xs" c="dimmed">Stream: 192 kbps MP3 (<Code>liquidsoap/radio.liq</Code>).</Text>
           </Stack>
         </Card>
 
@@ -163,18 +164,15 @@ export function SettingsPane() {
       </SimpleGrid>
 
       <Card withBorder padding="lg" radius="lg">
-        <Title order={4}>Related songs</Title>
-        <Text size="sm" c="dimmed" mb="md">
-          Which services suggest songs for the related sections when a playlist is shorter than the show.
-        </Text>
+        <Title order={4} mb="sm">Related songs</Title>
         <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg">
           <Stack gap="sm">
-            <Checkbox label="ListenBrainz" description="Popular songs by artists listeners pair with the seed"
+            <Checkbox label="ListenBrainz" description="Similar artists"
               checked={form.related_listenbrainz}
               onChange={(e) => set("related_listenbrainz", e.currentTarget.checked)} />
-            <Checkbox label="Deezer" description="Deezer's artist radio"
+            <Checkbox label="Deezer" description="Artist radio"
               checked={form.related_deezer} onChange={(e) => set("related_deezer", e.currentTarget.checked)} />
-            <Select label="YouTube Mix" description="YouTube's own radio for each seed song" allowDeselect={false}
+            <Select label="YouTube Mix" description="Seed song radio" allowDeselect={false}
               value={form.related_youtube_mix}
               onChange={(v) => v && set("related_youtube_mix", v as Settings["related_youtube_mix"])}
               data={[
@@ -187,6 +185,10 @@ export function SettingsPane() {
             )}
           </Stack>
           <Stack gap="sm">
+            <NumberInput label="No-repeat window (days)"
+              description="30 = once/month, 0 = off"
+              min={0} max={365} value={form.no_repeat_days}
+              onChange={(v) => set("no_repeat_days", toNumber(v, 30))} />
             {num("related_max_per_artist", "Max songs per artist in a section", 1, 10)}
             <SimpleGrid cols={2}>
               {num("related_min_seconds", "Shortest song (sec)", 30, 600)}
@@ -219,10 +221,7 @@ export function SettingsPane() {
             <NumberInput label="Jingle after every … songs" description="0 = no jingles" min={0} max={20}
               value={form.jingle_every} onChange={(v) => set("jingle_every", toNumber(v, 0))} />
             <Text size="xs" c="dimmed">
-              Jingles take the chorus of a song from the show; the whoosh, snare roll and impact are generated
-              effects. The bed under announcements is generated (royalty-free). To use your own, put{" "}
-              <Code>bed.mp3</Code> or finished jingles in <Code>jingles/*.mp3</Code> into <Code>/data/assets</Code>{" "}
-              (<Code>docker compose cp bed.mp3 api:/data/assets/</Code>).
+              Custom assets: <Code>/data/assets/bed.mp3</Code>, <Code>jingles/*.mp3</Code>
             </Text>
           </Stack>
           <Stack gap="xs">
@@ -249,7 +248,7 @@ export function SettingsPane() {
           </Button>
         </Group>
         <Text size="sm" c="dimmed" mb="md">
-          One version per line; each show picks one at random. Placeholders:{" "}
+          One per line. Placeholders:{" "}
           {PLACEHOLDERS.map((p) => <Code key={p} mr={4}>{`{${p}}`}</Code>)}
         </Text>
         <SimpleGrid cols={{ base: 1, md: 2 }}>

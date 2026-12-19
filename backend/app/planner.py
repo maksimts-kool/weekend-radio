@@ -171,6 +171,19 @@ def pick_rotation(
     return [items[i] for i in sorted(chosen)]
 
 
+def filter_recent(
+    items: Sequence[Track], last_played: dict[str, float], cutoff: float
+) -> tuple[list[Track], int]:
+    """Drop songs that aired at or after ``cutoff`` (epoch seconds); keeps the order.
+
+    Returns ``(eligible, skipped_count)``. A ``cutoff`` of 0 (or less) filters nothing.
+    """
+    if cutoff <= 0:
+        return list(items), 0
+    eligible = [t for t in items if last_played.get(t.get("video_id"), 0.0) < cutoff]
+    return eligible, len(items) - len(eligible)
+
+
 def extra_budgets(
     shares: Sequence[float],
     total_target: float,

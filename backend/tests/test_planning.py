@@ -224,3 +224,26 @@ def test_jingle_sfx_is_effects_only_and_fits():
 
     fx = sound.jingle_sfx(voice_seconds=3.0, hit=1.3, seed=2)
     assert abs(len(fx) / sound.SR - (1.3 + 3.0 + 2.2)) < 0.05
+
+
+# ------------------------------------------------------------------ no-repeat filter
+
+def test_filter_recent_excludes_songs_played_at_or_after_cutoff():
+    items = tracks(5)
+    played = {"p0": 1000.0, "p1": 500.0, "p2": 999.9, "p3": 2000.0}  # p4 never aired
+    eligible, skipped = planner.filter_recent(items, played, cutoff=1000.0)
+    assert [t["video_id"] for t in eligible] == ["p1", "p2", "p4"]  # order kept
+    assert skipped == 2  # p0 is exactly at the cutoff, p3 is after it
+
+
+def test_filter_recent_off_when_cutoff_is_zero():
+    items = tracks(3)
+    eligible, skipped = planner.filter_recent(items, {"p0": 5e9, "p1": 5e9}, cutoff=0.0)
+    assert eligible == items and skipped == 0
+
+
+def test_filter_recent_all_recent_and_empty():
+    items = tracks(3)
+    eligible, skipped = planner.filter_recent(items, {t["video_id"]: 10.0 for t in items}, cutoff=5.0)
+    assert eligible == [] and skipped == 3
+    assert planner.filter_recent([], {}, cutoff=5.0) == ([], 0)

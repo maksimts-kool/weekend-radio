@@ -42,6 +42,41 @@ def parse_playlist_id(value: str) -> str:
     return pid
 
 
+_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_YT_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtube-nocookie.com",
+             "www.youtube-nocookie.com"}
+
+
+def parse_video_id(value: str) -> str | None:
+    """The 11-character video id of a YouTube / YouTube Music video link, or None for anything else."""
+    from urllib.parse import parse_qs, urlsplit
+
+    value = (value or "").strip()
+    if not value or any(c.isspace() for c in value):
+        return None
+    if "://" not in value:
+        if not re.match(r"^(?:[\w-]+\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/", value, re.I):
+            return None
+        value = "https://" + value
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return None
+    if url.scheme not in ("http", "https"):
+        return None
+    host = (url.hostname or "").lower()
+    parts = [p for p in url.path.split("/") if p]
+    candidate = ""
+    if host == "youtu.be":
+        candidate = parts[0] if parts else ""
+    elif host in _YT_HOSTS:
+        if parts and parts[0] == "watch":
+            candidate = (parse_qs(url.query).get("v") or [""])[0]
+        elif len(parts) >= 2 and parts[0] in ("shorts", "embed", "live", "v"):
+            candidate = parts[1]
+    return candidate if _VIDEO_ID.match(candidate) else None
+
+
 def thumb(video_id: str) -> str:
     return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
 
@@ -212,6 +247,78 @@ async def find_song(artist: str, title: str, duration_hint: float = 0.0) -> dict
         track = {**_track(best[0], best[1], best[2], best[3], "related"), "artist": artist, "title": title}
     await db.cache_set("ytsearch", key, track or {})
     return track
+
+
+def _is_live(v: dict) -> bool:
+    return (v.get("snippet") or {}).get("liveBroadcastContent", "none") not in ("none", "")
+
+
+async def fetch_video(video_id: str) -> dict | None:
+    """Metadata of one video as a track dict (source "request"), or None if it can't be found."""
+    if not _VIDEO_ID.match(video_id or ""):
+        return None
+    if _use_api():
+        try:
+            data = await _api("videos", part="snippet,contentDetails", id=video_id)
+            items = data.get("items") or []
+            if not items:
+                return None
+            v = items[0]
+            if _is_live(v):
+                return None
+            return _track(v["id"], v["snippet"]["title"], v["snippet"].get("channelTitle", ""),
+                          iso_duration(v["contentDetails"].get("duration", "")), "request")
+        except QuotaExceeded:
+            pass
+        except PlaylistError as exc:
+            log.info("Data API could not read video %s (%s); trying yt-dlp", video_id, exc)
+    try:
+        info = await asyncio.to_thread(_ytdlp_flat, f"https://www.youtube.com/watch?v={video_id}")
+    except Exception as exc:
+        log.warning("Video lookup failed for %s: %s", video_id, ytdlp.describe_error(exc))
+        return None
+    if not info or not info.get("id") or info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
+        return None
+    return _track(info["id"], info.get("title", ""), info.get("channel") or info.get("uploader") or "",
+                  info.get("duration") or 0, "request")
+
+
+async def search_songs(query: str, limit: int = 5) -> list[dict]:
+    """Search YouTube for songs matching ``query``: up to ``limit`` playable (non-live) tracks."""
+    query = " ".join((query or "").split())[:200]
+    if not query:
+        return []
+    results: list[dict] = []
+    if _use_api():
+        try:
+            found = await _api("search", part="snippet", q=query, type="video", maxResults=min(50, limit * 2))
+            ids = [it["id"]["videoId"] for it in found.get("items", []) if it.get("id", {}).get("videoId")]
+            if ids:
+                det = await _api("videos", part="snippet,contentDetails", id=",".join(ids))
+                by_id = {v["id"]: v for v in det.get("items", []) if not _is_live(v)}
+                for vid in ids:  # keep the search ranking
+                    v = by_id.get(vid)
+                    if v:
+                        results.append(_track(vid, v["snippet"]["title"], v["snippet"].get("channelTitle", ""),
+                                              iso_duration(v["contentDetails"].get("duration", "")), "request"))
+        except (QuotaExceeded, PlaylistError) as exc:
+            log.debug("API search failed (%s), using yt-dlp", exc)
+    if not results:
+        try:
+            info = await asyncio.to_thread(_ytdlp_flat, f"ytsearch{limit}:{query}")
+        except Exception as exc:
+            log.warning("Song search failed for %r: %s", query, ytdlp.describe_error(exc))
+            return []
+        for e in info.get("entries") or []:
+            if e and e.get("id") and not e.get("is_live") and e.get("live_status") not in ("is_live", "is_upcoming"):
+                results.append(_track(e["id"], e.get("title", ""), e.get("channel") or e.get("uploader") or "",
+                                      e.get("duration") or 0, "request"))
+    out, seen = [], set()
+    for t in results:
+        if t["duration"] > 0 and t["video_id"] not in seen:
+            seen.add(t["video_id"])
+            out.append(t)
+    return out[:limit]
 
 
 async def youtube_mix(video_id: str) -> list[dict]:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -52,6 +53,12 @@ DEFAULT_TEMPLATES = {
         "Время ваших фаворитов на {station}: звучат треки, которые набрали больше всего сердечек. "
         "Начинаем: {first_artist} — «{first_title}»."
     ),
+    "requests": (
+        "А теперь — заявки наших слушателей на {station}! "
+        "Открывает рубрику: {first_artist} — «{first_title}».\n"
+        "Время музыкальных заявок на {station}! Вы просили — мы ставим. "
+        "Первым звучит: {first_artist} — «{first_title}»."
+    ),
     "outro": (
         "На этом наш эфир подходит к концу. Спасибо, что провели {this_daypart} вместе с {station}! "
         "{next_show_line} Хорошего настроения и до встречи!\n"
@@ -80,6 +87,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "jingle_every": 4,  # a station ID after every N songs (0 = off)
     "jingle_music": "songs",  # songs = ride on hooks of tonight's songs; generated = synth backing
     "jingles": DEFAULT_JINGLES,
+    "no_repeat_days": 30,  # a playlist song airs at most once in this many days (0 = off)
     "prep_lead_minutes": 180,
     # Which services suggest related songs.
     "related_listenbrainz": True,
@@ -95,6 +103,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "favorites_rest_days": 6,  # a favorite that aired in the last N days waits its turn
     "favorites_max_per_artist": 2,
     "favorites_order": "countdown",  # countdown = most liked plays last; top = most liked first
+    # Listener song requests (site + Telegram).
+    "requests_enabled": True,
+    "requests_auto_approve": True,  # False = an admin approves each request first
+    "requests_max_per_user": 2,  # active requests, or requests played within the last 6 hours, per listener
+    "requests_max_seconds": 420,  # longest song that can be requested
+    "requests_cooldown_minutes": 10,  # wait between two requests of one listener (0 = off)
     "templates": DEFAULT_TEMPLATES,
 }
 
@@ -177,6 +191,25 @@ CREATE TABLE IF NOT EXISTS likes (
 );
 CREATE INDEX IF NOT EXISTS likes_listener ON likes (listener, created_at);
 CREATE INDEX IF NOT EXISTS likes_ip ON likes (video_id, ip_hash);
+-- Listener song requests (from the site or Telegram).
+CREATE TABLE IF NOT EXISTS song_requests (
+    id             BIGSERIAL PRIMARY KEY,
+    video_id       TEXT NOT NULL,
+    title          TEXT NOT NULL,
+    artist         TEXT NOT NULL,
+    thumbnail      TEXT NOT NULL DEFAULT '',
+    duration       REAL NOT NULL DEFAULT 0,
+    requester_id   TEXT NOT NULL,
+    requester_name TEXT NOT NULL DEFAULT '',
+    source         TEXT NOT NULL DEFAULT 'site',
+    status         TEXT NOT NULL DEFAULT 'queued',
+    show_id        TEXT NOT NULL DEFAULT '',
+    note           TEXT NOT NULL DEFAULT '',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    played_at      TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS song_requests_status ON song_requests (status, created_at);
+CREATE INDEX IF NOT EXISTS song_requests_requester ON song_requests (requester_id, created_at);
 CREATE TABLE IF NOT EXISTS lookup_cache (
     kind       TEXT NOT NULL,               -- musicbrainz2 | listenbrainz | deezer | ytsearch | ytmix
     key        TEXT NOT NULL,
@@ -482,6 +515,23 @@ async def last_played(video_ids: list[str]) -> dict[str, float]:
     return {r["video_id"]: r["t"] for r in rows}
 
 
+async def recently_played_ids(days: int, before: datetime | None = None) -> set[str]:
+    """Video ids that aired within ``days`` days before ``before`` (default: now). 0 days = none."""
+    if days <= 0:
+        return set()
+    if before is not None:
+        rows = await fetch(
+            "SELECT DISTINCT video_id FROM plays WHERE played_at > (%s::timestamptz - make_interval(days => %s))",
+            before, days,
+        )
+    else:
+        rows = await fetch(
+            "SELECT DISTINCT video_id FROM plays WHERE played_at > (now() - make_interval(days => %s))",
+            days,
+        )
+    return {r["video_id"] for r in rows}
+
+
 # ---------------------------------------------------------------- likes
 
 
@@ -548,6 +598,97 @@ async def set_favorite_hidden(video_id: str, hidden: bool) -> None:
 
 async def clear_likes(video_id: str) -> None:
     await execute("DELETE FROM likes WHERE video_id = %s", video_id)
+
+
+# ---------------------------------------------------------------- song requests
+
+ACTIVE_REQUEST_STATUSES = ("pending", "queued", "playing")
+_REQUEST_COLUMNS = {"status", "show_id", "played_at", "duration", "title", "artist", "thumbnail", "note"}
+
+
+def _request(row: dict | None) -> dict | None:
+    return {k: _iso(v) for k, v in row.items()} if row else None
+
+
+async def create_request(track: dict, requester_id: str, requester_name: str, source: str, status: str,
+                         show_id: str = "", note: str = "") -> dict:
+    row = await fetchone(
+        """INSERT INTO song_requests (video_id, title, artist, thumbnail, duration, requester_id, requester_name,
+                                      source, status, show_id, note)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
+        track["video_id"], track.get("title") or "", track.get("artist") or "", track.get("thumbnail") or "",
+        float(track.get("duration") or 0), str(requester_id), requester_name or "", source, status, show_id, note,
+    )
+    return _request(row)  # type: ignore[return-value]
+
+
+async def get_request(req_id: int) -> dict | None:
+    return _request(await fetchone("SELECT * FROM song_requests WHERE id = %s", req_id))
+
+
+async def list_requests(statuses: Sequence[str] | None = None, limit: int = 100) -> list[dict]:
+    """Requests, newest first. Filtering by active statuses only gives the queue, oldest first."""
+    if statuses and set(statuses) <= set(ACTIVE_REQUEST_STATUSES):
+        rows = await fetch(
+            "SELECT * FROM song_requests WHERE status = ANY(%s) ORDER BY id ASC LIMIT %s", list(statuses), limit)
+    elif statuses:
+        rows = await fetch(
+            "SELECT * FROM song_requests WHERE status = ANY(%s) ORDER BY created_at DESC, id DESC LIMIT %s",
+            list(statuses), limit)
+    else:
+        rows = await fetch("SELECT * FROM song_requests ORDER BY created_at DESC, id DESC LIMIT %s", limit)
+    return [_request(r) for r in rows]  # type: ignore[misc]
+
+
+async def list_user_requests(requester_id: str, limit: int = 25) -> list[dict]:
+    """One listener's requests, whatever their status, newest first."""
+    rows = await fetch(
+        "SELECT * FROM song_requests WHERE requester_id = %s ORDER BY created_at DESC, id DESC LIMIT %s",
+        str(requester_id), limit)
+    return [_request(r) for r in rows]  # type: ignore[misc]
+
+
+async def queued_requests(limit: int = 20) -> list[dict]:
+    rows = await fetch("SELECT * FROM song_requests WHERE status = 'queued' ORDER BY id ASC LIMIT %s", limit)
+    return [_request(r) for r in rows]  # type: ignore[misc]
+
+
+async def update_request(req_id: int, **fields: Any) -> dict | None:
+    fields = {k: v for k, v in fields.items() if k in _REQUEST_COLUMNS}
+    if not fields:
+        return await get_request(req_id)
+    values = [datetime.now(timezone.utc) if k == "played_at" and v == "now" else v for k, v in fields.items()]
+    cols = ", ".join(f"{k} = %s" for k in fields)
+    return _request(await fetchone(f"UPDATE song_requests SET {cols} WHERE id = %s RETURNING *", *values, req_id))
+
+
+async def delete_request(req_id: int) -> None:
+    await execute("DELETE FROM song_requests WHERE id = %s", req_id)
+
+
+async def user_recent_request_stats(requester_id: str, window_hours: int = 6) -> dict:
+    """How many requests count against a listener's limit, and when they last made one.
+
+    Counts requests that are still waiting/playing, or that were made within ``window_hours``;
+    rejected ones never count.
+    """
+    row = await fetchone(
+        """SELECT count(*)::int AS n, max(created_at) AS last_at
+           FROM song_requests
+           WHERE requester_id = %s AND status <> 'rejected'
+             AND (status IN ('pending', 'queued', 'playing')
+                  OR created_at > now() - make_interval(hours => %s))""",
+        str(requester_id), window_hours,
+    )
+    return {"count": int((row or {}).get("n") or 0), "last_at": (row or {}).get("last_at")}
+
+
+async def has_active_request_video(video_id: str) -> bool:
+    row = await fetchone(
+        "SELECT 1 FROM song_requests WHERE video_id = %s AND status IN ('pending', 'queued', 'playing') LIMIT 1",
+        video_id,
+    )
+    return row is not None
 
 
 # ---------------------------------------------------------------- lookup cache

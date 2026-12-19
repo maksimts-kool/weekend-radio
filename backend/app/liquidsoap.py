@@ -2,7 +2,8 @@
 
 The Liquidsoap script (liquidsoap/radio.liq) exposes a request queue called ``show``;
 we push every item of a show into it, with annotations Liquidsoap sends back to us in
-its track-change callback.
+its track-change callback. A second queue, ``requests``, holds listener song requests and
+takes priority over ``show`` at the next track boundary.
 """
 
 from __future__ import annotations
@@ -82,14 +83,27 @@ class Liquidsoap:
         lines = await self.command("show.queue")
         return " ".join(lines).split()
 
+    async def push_request(self, uri: str) -> str:
+        """Queue a listener's song request; it plays before the next show item."""
+        lines = await self.command(f"requests.push {uri}")
+        return lines[0] if lines else ""
+
+    async def request_queue(self) -> list[str]:
+        lines = await self.command("requests.queue")
+        return " ".join(lines).split()
+
+    async def skip_request(self) -> None:
+        await self.command("requests.skip")
+
     async def playing(self) -> list[dict[str, str]]:
         """Metadata of the requests on air right now (several during a crossfade).
 
-        Liquidsoap 2.4 has no "request.on_air": the live requests that are not waiting in the
-        queue are the ones playing.
+        Liquidsoap 2.4 has no "request.on_air": the live requests that are not waiting in a
+        queue (show or listener requests) are the ones playing.
         """
-        alive, queued = await self.commands("request.all", "show.queue")
-        rids = [r for r in " ".join(alive).split() if r not in set(" ".join(queued).split())]
+        alive, show_q, req_q = await self.commands("request.all", "show.queue", "requests.queue")
+        waiting = set(" ".join(show_q).split()) | set(" ".join(req_q).split())
+        rids = [r for r in " ".join(alive).split() if r not in waiting]
         if not rids:
             return []
         out = []
@@ -106,7 +120,7 @@ class Liquidsoap:
         await self.command("show.skip")
 
     async def flush_and_skip(self) -> None:
-        await self.command("show.flush_and_skip")
+        await self.commands("requests.flush_and_skip", "show.flush_and_skip")
 
 
 liquidsoap = Liquidsoap()
