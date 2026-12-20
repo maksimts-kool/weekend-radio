@@ -10,7 +10,7 @@ from typing import Callable
 
 from . import announce, config, db, planner, recommend, rotation, tts, youtube
 from . import favorites as fav
-from .media import MediaError, ensure_track, probe_duration, rel
+from .media import MediaError, ensure_track, is_unavailable_error, probe_duration, rel
 from .schedule import next_after
 
 log = logging.getLogger("radio.builder")
@@ -37,20 +37,64 @@ class BuildError(Exception):
     pass
 
 
-async def _download_all(tracks: list[dict], progress: Progress, label: str, done_before: int, total: int) -> list[dict]:
-    """Download tracks concurrently (3 at a time); returns the ones that worked, in order."""
+async def _download_all(tracks: list[dict], progress: Progress, label: str, done_before: int, total: int,
+                        *, fallback_search: bool = False) -> list[dict]:
+    """Download tracks concurrently (3 at a time); returns the ones that worked, in order.
+
+    With ``fallback_search``, a track whose video is unavailable (geo-blocked, taken down) is
+    downloaded from another upload of the same song. The track keeps its original ``video_id``
+    (play history, no-repeat rule and likes stay bound to it); ``audio_video_id`` is the video
+    the audio came from.
+    """
     counter = {"n": done_before}
 
     async def one(t: dict) -> dict | None:
+        orig_id = t["video_id"]
+        cached_alt_id = ""
         try:
-            path, duration = await ensure_track(t["video_id"])
-            t = {**t, "file": rel(path), "duration": round(duration, 2)}
+            if fallback_search and db.pool is not None:
+                cached = await db.cache_get("ytalt", orig_id, max_age_days=120)
+                if isinstance(cached, dict) and cached.get("video_id"):
+                    cached_alt_id = cached["video_id"]
+                    try:
+                        path, duration = await ensure_track(cached_alt_id)
+                        counter["n"] += 1
+                        progress(label, counter["n"], total)
+                        return {**t, "file": rel(path), "duration": round(duration, 2), "audio_video_id": cached_alt_id}
+                    except MediaError as exc:
+                        log.info("Cached alternate %s for %s no longer works: %s", cached_alt_id, orig_id, exc)
+            try:
+                path, duration = await ensure_track(orig_id)
+                result = {**t, "file": rel(path), "duration": round(duration, 2)}
+            except MediaError as exc:
+                if not (fallback_search and is_unavailable_error(exc) and t.get("artist") and t.get("title")):
+                    raise
+                result = None
+                alts = await youtube.find_alternates(t["artist"], t["title"], exclude_id=orig_id,
+                                                     duration_hint=float(t.get("duration") or 0))
+                for cand in alts:
+                    alt_id = cand["video_id"]
+                    if alt_id == cached_alt_id:
+                        continue
+                    try:
+                        path, duration = await ensure_track(alt_id)
+                    except MediaError as alt_exc:
+                        log.info("Alternate %s for %s failed: %s", alt_id, orig_id, alt_exc)
+                        continue
+                    log.info("Using alternate video %s for unavailable %s (%s – %s)",
+                             alt_id, orig_id, t["artist"], t["title"])
+                    if db.pool is not None:
+                        await db.cache_set("ytalt", orig_id, {"video_id": alt_id})
+                    result = {**t, "file": rel(path), "duration": round(duration, 2), "audio_video_id": alt_id}
+                    break
+                if result is None:
+                    raise
         except MediaError as exc:
             log.warning("Skipping %s – %s: %s", t["artist"], t["title"], exc)
-            t = None
+            result = None
         counter["n"] += 1
         progress(label, counter["n"], total)
-        return t
+        return result
 
     results = await asyncio.gather(*(one(t) for t in tracks))
     return [t for t in results if t]
@@ -81,7 +125,8 @@ async def _favorites(settings: dict, want: float, progress: Progress) -> list[di
     got: list[dict] = []
     for _ in range(3):
         picks = fav.pick([r for r in ranked if r["video_id"] not in failed], want, per_artist, order)
-        got = await _download_all(picks, progress, "Downloading favorites", 0, max(1, len(picks)))
+        got = await _download_all(picks, progress, "Downloading favorites", 0, max(1, len(picks)),
+                                  fallback_search=True)
         missing = {p["video_id"] for p in picks} - {t["video_id"] for t in got}
         if not missing:
             break
@@ -114,7 +159,7 @@ async def _requests(rows: list[dict], fav_ids: set[str], fav_keys: set[str], bud
         total += t["duration"]
     if not picks:
         return []
-    got = await _download_all(picks, progress, "Downloading requests", 0, len(picks))
+    got = await _download_all(picks, progress, "Downloading requests", 0, len(picks), fallback_search=True)
     log.info("Listener requests: %d of %d song(s) downloaded, %.0f s", len(got), len(picks), planner.total_duration(got))
     return got
 
@@ -136,8 +181,9 @@ async def _related_pool(seeds: list[dict], settings: dict, used_keys: set[str], 
     lists = []
     for seed in seeds:
         per_seed = [await recommend.similar(seed["artist"], seed["title"], on["listenbrainz"], on["deezer"])]
-        if on["youtube_mix"] == "always" and seed.get("video_id"):
-            per_seed.append([{**m, "via": "youtube-mix"} for m in await youtube.youtube_mix(seed["video_id"])])
+        mix_id = seed.get("audio_video_id") or seed.get("video_id")
+        if on["youtube_mix"] == "always" and mix_id:
+            per_seed.append([{**m, "via": "youtube-mix"} for m in await youtube.youtube_mix(mix_id)])
         lists.append(planner.interleave([x for x in per_seed if x]))
     # Big gaps (up to a whole show of related music) need more lookups than a small top-up.
     max_searches = max(MAX_SEARCHES_PER_SECTION, min(45, int(need / 120) + 6))
@@ -173,7 +219,8 @@ async def _related_pool(seeds: list[dict], settings: dict, used_keys: set[str], 
             add(t, cand.get("via", ""))
     if total < need and on["youtube_mix"] == "fallback":
         log.info("Recommendations gave %.0f of %.0f s; adding YouTube Mix suggestions", total, need)
-        for mix in planner.interleave([await youtube.youtube_mix(s["video_id"]) for s in seeds if s.get("video_id")]):
+        mixes = [await youtube.youtube_mix(s.get("audio_video_id") or s["video_id"]) for s in seeds if s.get("video_id")]
+        for mix in planner.interleave(mixes):
             if planner.norm_key(mix) not in used_keys:
                 add(mix, "youtube-mix")
     vias: dict[str, int] = {}
@@ -319,10 +366,12 @@ async def build_show(
         if day_cfg.get("shuffle"):
             rng.shuffle(ep_selected)
         ep_wanted = len(ep_selected)
-        ep_tracks = await _download_all(ep_selected, progress, f"Downloading {ep_name}", 0, max(1, ep_wanted))
+        ep_tracks = await _download_all(ep_selected, progress, f"Downloading {ep_name}", 0, max(1, ep_wanted),
+                                        fallback_search=True)
         while ep_rotating and ep_backlog and planner.total_duration(ep_tracks) < ep_budget - 120:
             ep_tracks += await _download_all(
-                [ep_backlog.pop(0)], progress, f"Downloading {ep_name}", len(ep_tracks), max(1, ep_wanted)
+                [ep_backlog.pop(0)], progress, f"Downloading {ep_name}", len(ep_tracks), max(1, ep_wanted),
+                fallback_search=True,
             )
         if not ep_tracks:
             warnings.append(f"None of the songs in additional playlist '{ep_name}' could be downloaded.")
@@ -406,14 +455,15 @@ async def build_show(
     est_total = len(tracks) + 12
     wanted_count = len(tracks)
     if tracks:
-        tracks = await _download_all(tracks, progress, "Downloading playlist", 0, est_total)
+        tracks = await _download_all(tracks, progress, "Downloading playlist", 0, est_total, fallback_search=True)
         if not tracks and not recommend.any_enabled(settings):
             raise BuildError("None of the playlist songs could be downloaded. See the log for details.")
         if not tracks:
             warnings.append("None of the playlist songs could be downloaded: the show is filled with related songs.")
         # Rotation mode: replace songs that failed to download with the next ones in line.
         while tracks and rotating and backlog and planner.total_duration(tracks) < music_room - 150:
-            tracks += await _download_all([backlog.pop(0)], progress, "Downloading playlist", len(tracks), est_total)
+            tracks += await _download_all([backlog.pop(0)], progress, "Downloading playlist", len(tracks), est_total,
+                                          fallback_search=True)
         failed = wanted_count - len(tracks)
         if failed > 0 and tracks:
             warnings.append(f"{failed} playlist song(s) could not be downloaded.")
@@ -435,10 +485,11 @@ async def build_show(
     else:
         seed_groups = planner.split_even(pl["tracks"], max(1, sections_wanted))
         n = len(seed_groups)
-        warnings.append(
-            f"No playlist songs available for this show: it is filled with related songs "
-            f"in the style of '{pl['name']}'."
-        )
+        if not wanted_count:  # otherwise "None of the playlist songs could be downloaded" already said it
+            warnings.append(
+                f"No playlist songs available for this show: it is filled with related songs "
+                f"in the style of '{pl['name']}'."
+            )
     for ep in built_extras:
         ep["chunks"] = planner.distribute_chunks(planner.split_even(ep["tracks"], n), n)
     extra_blocks = sum(1 for ep in built_extras for ch in ep["chunks"] if ch)
@@ -457,6 +508,9 @@ async def build_show(
     # 3. Related songs per section ----------------------------------------------------
     used = {planner.norm_key(t) for t in pl["tracks"]} | fav_keys | req_keys | extra_all_keys
     used_ids = {t["video_id"] for t in pl["tracks"]} | fav_ids | req_ids | extra_all_ids | recent_ids
+    # Alternate uploads that stood in for unavailable playlist songs must not come back as related songs.
+    used_ids |= {t["audio_video_id"] for t in [*tracks, *fav_tracks, *req_tracks, *(x for ep in built_extras for x in ep["tracks"])]
+                 if t.get("audio_video_id")}
     related_sections: list[list[dict]] = []
     leftovers: list[dict] = []
     if shape["mode"] == "mixed":
@@ -495,7 +549,8 @@ async def build_show(
         )
         history = history if history is not None else await db.last_played([t["video_id"] for t in pl["tracks"]])
         fallback = planner.pick_rotation(all_main_candidates or list(pl["tracks"]), music_room, history)
-        tracks = await _download_all(fallback, progress, "Downloading playlist", 0, max(1, len(fallback)))
+        tracks = await _download_all(fallback, progress, "Downloading playlist", 0, max(1, len(fallback)),
+                                     fallback_search=True)
         if not tracks:
             raise BuildError("No related songs were found and none of the playlist songs could be downloaded.")
         playlist_total = planner.total_duration(tracks)

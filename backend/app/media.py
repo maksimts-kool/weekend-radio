@@ -30,6 +30,25 @@ class MediaError(Exception):
     pass
 
 
+_UNAVAILABLE = (
+    "video unavailable", "not available", "private video", "blocked it in your country", "removed by the uploader",
+    "has been removed", "no longer available", "members-only", "join this channel",
+)
+
+
+def is_unavailable_error(exc: Exception | str) -> bool:
+    """True when the video itself can't be played (geo-blocked, private, removed, members-only).
+
+    Bot checks, network problems and ffmpeg failures are not about the video: another upload
+    of the same song would fail the same way, so they return False.
+    """
+    msg = " ".join(str(exc).split()).lower()
+    if ("not a bot" in msg or "confirm you" in msg or "ffmpeg" in msg or "ffprobe" in msg
+            or "timed out" in msg):
+        return False
+    return any(p in msg for p in _UNAVAILABLE)
+
+
 def audio_path(video_id: str) -> Path:
     return config.AUDIO_DIR / f"{video_id}.{AUDIO_VERSION}.opus"
 

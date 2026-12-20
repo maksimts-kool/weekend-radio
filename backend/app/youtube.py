@@ -253,6 +253,55 @@ def _is_live(v: dict) -> bool:
     return (v.get("snippet") or {}).get("liveBroadcastContent", "none") not in ("none", "")
 
 
+def _worldwide_blocked(v: dict) -> bool:
+    blocked = ((v.get("contentDetails") or {}).get("regionRestriction") or {}).get("blocked") or []
+    return len(blocked) >= 150
+
+
+async def find_alternates(artist: str, title: str, exclude_id: str = "", duration_hint: float = 0.0,
+                          limit: int = 4) -> list[dict]:
+    """Other playable uploads of a song (best matches first), for when its own video is unavailable."""
+    query = f"{artist} - {title}"
+    results: list[tuple[str, str, str, float]] = []  # (id, title, channel, duration)
+    if _use_api():
+        try:
+            found = await _api("search", part="snippet", q=query, type="video", videoCategoryId="10", maxResults=8)
+            ids = [it["id"]["videoId"] for it in found.get("items", []) if it.get("id", {}).get("videoId")]
+            if ids:
+                det = await _api("videos", part="snippet,contentDetails,status", id=",".join(ids))
+                results = [
+                    (v["id"], v["snippet"]["title"], v["snippet"].get("channelTitle", ""),
+                     iso_duration(v["contentDetails"].get("duration", "")))
+                    for v in det.get("items", [])
+                    if not _is_live(v) and (v.get("status") or {}).get("privacyStatus") == "public"
+                    and not _worldwide_blocked(v)
+                ]
+        except (QuotaExceeded, PlaylistError) as exc:
+            log.debug("API search failed (%s), using yt-dlp", exc)
+    if not results:
+        try:
+            info = await asyncio.to_thread(_ytdlp_flat, f"ytsearch8:{query}")
+            results = [(e["id"], e.get("title", ""), e.get("channel") or e.get("uploader") or "", e.get("duration") or 0)
+                       for e in info.get("entries") or []
+                       if e and e.get("id") and not e.get("is_live") and e.get("live_status") not in ("is_live", "is_upcoming")]
+        except Exception as exc:
+            log.warning("Alternate search failed for %s - %s: %s", artist, title, ytdlp.describe_error(exc))
+            return []
+    scored: list[tuple[float, tuple[str, str, str, float]]] = []
+    seen = {exclude_id}
+    for r in results:
+        vid, vtitle, channel, dur = r
+        if vid in seen:
+            continue
+        seen.add(vid)
+        s = score_result(artist, title, vtitle, channel, dur, duration_hint)
+        if s > 2.5:
+            scored.append((s, r))
+    scored.sort(key=lambda x: -x[0])  # stable: equal scores keep the search ranking
+    return [{**_track(vid, vtitle, channel, dur, "related"), "artist": artist, "title": title}
+            for _, (vid, vtitle, channel, dur) in scored[:limit]]
+
+
 async def fetch_video(video_id: str) -> dict | None:
     """Metadata of one video as a track dict (source "request"), or None if it can't be found."""
     if not _VIDEO_ID.match(video_id or ""):
