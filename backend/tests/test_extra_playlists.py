@@ -484,7 +484,8 @@ DAY = 86400.0
 
 def _run_no_repeat_show(monkeypatch, *, played: dict[str, float], long_playlist: str = "rotate",
                         related: bool = True, find_song_works: bool = True, main_tracks: int = 40,
-                        extra_pl: dict | None = None, no_repeat_days: int = 30):
+                        extra_pl: dict | None = None, no_repeat_days: int = 30, shuffle: bool = False,
+                        show_id: str = "2026-12-11-friday"):
     """Build a 2 h show; ``played`` maps video_id -> epoch seconds of its last airing."""
     main_pl = _make_playlist("PLmain0000001", "Main Nov-Dec", main_tracks, dur=200.0, prefix="main")
     similar_seeds: list[str] = []
@@ -546,13 +547,14 @@ def _run_no_repeat_show(monkeypatch, *, played: dict[str, float], long_playlist:
     monkeypatch.setattr(showbuilder.tts, "render_announcement", fake_render_announcement)
     monkeypatch.setattr(showbuilder.tts, "custom_jingles", lambda: [])
 
-    show = {"id": "2026-12-11-friday", "day": "friday", "scheduled_start": SHOW_START, "duration_min": 120}
+    show = {"id": show_id, "day": "friday", "scheduled_start": SHOW_START, "duration_min": 120}
     extras = []
     if extra_pl:
         extras = [{"url": f"https://music.youtube.com/playlist?list={extra_pl['id']}",
                    "playlist_id": extra_pl["id"], "name": extra_pl["name"], "share_pct": 20}]
     day_cfg = {
         **db.DEFAULT_DAY, "source": "fixed", "long_playlist": long_playlist, "sections": 3, "favorites_min": 0,
+        "shuffle": shuffle,
         "playlist_url": f"https://music.youtube.com/playlist?list={main_pl['id']}",
         "extra_playlists": extras,
     }
@@ -613,6 +615,50 @@ def test_no_repeat_whole_playlist_recent_builds_related_only_show(monkeypatch, l
     assert len(set(seeds)) >= 6
     sections_seeds = [tuple(s["seeds"]) for s in tl["sections"]]
     assert len(set(sections_seeds)) == 3
+
+
+def _related_section_seeds(tl: dict) -> list[tuple[str, ...]]:
+    return [tuple(s["seeds"]) for s in tl["sections"] if s["kind"] == "related"]
+
+
+@pytest.mark.parametrize("shuffle", [False, True])
+def test_related_seeded_from_full_playlist_when_most_songs_aired_recently(monkeypatch, shuffle):
+    # 47 of 50 aired 5 days ago: only main_47..main_49 play tonight.
+    played = {f"main_{i:02d}": START_TS - 5 * DAY for i in range(47)}
+
+    tl, main_pl, seeds, _ = _run_no_repeat_show(monkeypatch, played=played, main_tracks=50, shuffle=shuffle)
+
+    assert {v for v in _track_ids(tl) if v.startswith("main_")} == {"main_47", "main_48", "main_49"}
+    assert tl["mode"] == "mixed"
+    # Related songs follow the whole playlist, not just the 3 songs playing tonight.
+    playing_tonight = {"Artist main 47", "Artist main 48", "Artist main 49"}
+    assert len(set(seeds)) > 3
+    assert set(seeds) - playing_tonight  # artists of the 47 skipped songs
+    assert all(a.startswith("Artist main") for a in seeds)
+    sections_seeds = _related_section_seeds(tl)
+    assert len(sections_seeds) == 3
+    assert all(len(s) == 4 for s in sections_seeds)
+    assert len(set(sections_seeds)) == 3
+    assert len({a for s in sections_seeds for a in s}) == 12  # each section has its own seeds
+    assert any(a not in playing_tonight for s in sections_seeds for a in s)
+
+
+def test_related_seeds_shuffle_varies_per_show_but_is_deterministic(monkeypatch):
+    played = {f"main_{i:02d}": START_TS - 5 * DAY for i in range(47)}
+
+    def seeds_for(show_id: str, shuffle: bool = True):
+        tl, *_ = _run_no_repeat_show(monkeypatch, played=played, main_tracks=50, shuffle=shuffle, show_id=show_id)
+        return _related_section_seeds(tl)
+
+    a1, a2 = seeds_for("2026-12-11-friday"), seeds_for("2026-12-11-friday")
+    b = seeds_for("2026-12-18-friday")
+    ordered = seeds_for("2026-12-11-friday", shuffle=False)
+
+    assert a1 == a2  # deterministic for a given show
+    assert a1 != b  # a fresh cross-section for another show
+    assert a1 != ordered  # shuffled, unlike the playlist order
+    for s in (a1, b):
+        assert len(s) == 3 and all(len(x) == 4 for x in s) and len(set(s)) == 3
 
 
 def test_no_repeat_related_only_with_extra_playlist(monkeypatch):

@@ -477,14 +477,26 @@ async def build_show(
 
     playlist_total = planner.total_duration(tracks)
     chunks = planner.split_even(tracks, sections_wanted)
-    # Related-only show (no playlist songs left): every section is seeded from a different
-    # part of the whole playlist.
-    seed_groups = chunks
-    if chunks:
-        n = len(chunks)
-    else:
-        seed_groups = planner.split_even(pl["tracks"], max(1, sections_wanted))
-        n = len(seed_groups)
+    # Related songs are always seeded from the WHOLE main playlist, never just from the songs
+    # playing tonight (the no-repeat rule or rotation may leave only a few of them): each
+    # section is seeded from a different part of the full playlist.
+    # Songs whose original video was unavailable carry their alternate upload, so a YouTube
+    # Mix seed still gets a playable ID.
+    alt_by_id = {
+        t["video_id"]: t["audio_video_id"]
+        for t in [*tracks, *fav_tracks, *req_tracks, *(x for ep in built_extras for x in ep["tracks"])]
+        if t.get("audio_video_id")
+    }
+    seed_source = [{**t, "audio_video_id": alt_by_id[t["video_id"]]} if t["video_id"] in alt_by_id else t
+                   for t in pl["tracks"]]
+    if day_cfg.get("shuffle"):
+        # Separate RNG: keeps the main `rng` sequence (track order) untouched, yet every show
+        # gets its own cross-section of the playlist, deterministic per show.
+        random.Random(f"{show_id}:seeds").shuffle(seed_source)
+    n_wanted = len(chunks) if chunks else max(1, sections_wanted)
+    seed_groups = planner.split_even(seed_source, n_wanted)
+    n = len(seed_groups)  # == len(chunks) when there are playlist songs (pl["tracks"] is a superset)
+    if not chunks:
         if not wanted_count:  # otherwise "None of the playlist songs could be downloaded" already said it
             warnings.append(
                 f"No playlist songs available for this show: it is filled with related songs "
@@ -521,7 +533,8 @@ async def build_show(
             seeds = planner.pick_seeds(chunk, 4)
             pool = await _related_pool(seeds, settings, used, used_ids, per_section)
             if planner.total_duration(pool) < per_section:  # thin: widen with seeds from the whole playlist
-                extra = [t for t in planner.pick_seeds(pl["tracks"], 6) if t not in seeds]
+                seed_ids = {s["video_id"] for s in seeds}
+                extra = [t for t in planner.pick_seeds(seed_source, 6) if t["video_id"] not in seed_ids]
                 pool += await _related_pool(extra, settings, used, used_ids, per_section)
             picked = planner.fill_related(pool, per_section, used, int(settings["related_max_per_artist"]))
             picked_ids = {p["video_id"] for p in picked}
