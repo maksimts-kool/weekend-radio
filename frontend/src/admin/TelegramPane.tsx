@@ -5,6 +5,7 @@ import {
 } from "@mantine/core";
 import { IconDeviceFloppy, IconPlugConnected, IconSearch, IconSend } from "@tabler/icons-react";
 import { api, type TelegramConfig, type TelegramPreview, type TelegramView } from "../api";
+import { TONE } from "../theme";
 import { useAdmin } from "./ctx";
 import { PaneHeader, toNumber } from "./ui";
 
@@ -71,11 +72,11 @@ export function TelegramPane() {
               <Title order={4}>Bot and chat</Title>
               <Group gap="xs">
                 {tg.token_set && (
-                  <Badge variant="light" color={tg.polling_ok ? "cyan" : "yellow"}>
+                  <Badge variant="light" color={tg.polling_ok ? TONE.info : TONE.wait}>
                     {tg.polling_ok ? `Likes & login${tg.bot_username ? ` (@${tg.bot_username})` : ""}` : "Polling off"}
                   </Badge>
                 )}
-                <Badge variant="light" color={tg.enabled && ready ? "green" : "gray"}>
+                <Badge variant="light" color={tg.enabled && ready ? TONE.good : TONE.quiet}>
                   {tg.enabled && ready ? "Posting" : tg.enabled ? "Not set up" : "Off"}
                 </Badge>
               </Group>
@@ -142,7 +143,7 @@ export function TelegramPane() {
                 Bot <b>@{check.bot}</b>
                 {check.chat !== undefined && (
                   <> · chat <b>{check.chat}</b> ({check.chat_type}) ·{" "}
-                    <Text span c={check.can_post ? "green" : "red"} inherit>
+                    <Text span c={check.can_post ? "mint" : "red"} inherit>
                       {check.can_post ? `can post (${check.status})` : `can't post (${check.status})`}
                     </Text>
                     {form.pin_live && !check.can_pin && (

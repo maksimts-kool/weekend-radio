@@ -1,102 +1,95 @@
 /*
- * Admin panel. Same language as the public page: flat near-black teal, hairlines instead of
- * boxes inside boxes, Unbounded for headings, monospace for times, brand colour only for
- * primary actions and live state.
+ * Control panel. The same look as the radio page: dark blue-green, one typeface, thin lines,
+ * and the logo's mint, cyan and blue only on actions, selection and what is live.
  */
-.admin {
+.admin, .admin-login {
   --line: var(--mantine-color-dark-4);
   --muted: var(--mantine-color-dark-2);
-  --live: #ff5470;
+  --mint: var(--mantine-color-mint-6);
+  --brand: linear-gradient(90deg, #01f5a9, #01d5eb 55%, #2a80fb);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ------------------------------------------------------------ shell */
 
-.admin .mantine-AppShell-navbar,
-.admin .mantine-AppShell-header {
-  background: var(--mantine-color-dark-8);
-  border-color: var(--line);
-}
-.admin-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.admin-brand img { height: 36px; width: auto; flex: none; }
-.admin-brand b {
-  display: block;
-  font-family: var(--mantine-font-family-headings);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.25;
-}
-.admin-brand small { display: block; font-size: 12px; color: var(--muted); }
+.admin .mantine-AppShell-navbar { background: #0a1d25; border-color: var(--line); }
+.admin .mantine-AppShell-header { background: #0a1d25; border-color: var(--line); }
+.admin-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.admin-brand img { height: 44px; width: auto; flex: none; }
+.admin-brand b { display: block; font-size: 15px; font-weight: 600; line-height: 1.25; }
+.admin-brand small { display: block; font-size: 14px; color: var(--muted); }
+.admin .mantine-AppShell-header .admin-brand img { height: 38px; }
 
-.admin .mantine-NavLink-root { border-radius: 8px; margin-bottom: 2px; font-weight: 500; color: var(--mantine-color-dark-1); }
-.admin .mantine-NavLink-root:hover { background: var(--mantine-color-dark-6); }
-.admin .mantine-NavLink-root[data-active] { background: var(--mantine-color-dark-6); color: var(--mantine-color-dark-0); }
-.admin .mantine-NavLink-root[data-active] .mantine-NavLink-section { color: var(--mantine-color-sba-6); }
+.admin-navs { overflow-y: auto; min-height: 0; margin: 0 -8px; padding: 0 8px; overscroll-behavior: contain; }
+.admin-nav + .admin-nav { margin-top: 16px; }
+.admin-nav h2 { margin: 0 0 4px; padding: 0 10px; font-size: 14px; font-weight: 400; color: var(--muted); }
+.admin .mantine-NavLink-root { min-height: 38px; padding: 6px 10px; border-radius: 4px; color: var(--mantine-color-dark-1); }
+.admin .mantine-NavLink-label { font-size: 15px; }
+.admin .mantine-NavLink-root:hover { background: rgba(1, 213, 235, 0.08); }
+.admin .mantine-NavLink-root[data-active] { background: rgba(1, 245, 169, 0.12); color: var(--mint); }
+@media (pointer: coarse) { .admin .mantine-NavLink-root { min-height: 44px; } }
 
-.admin .mantine-Card-root { background: var(--mantine-color-dark-6); border-color: var(--line); }
+.admin .mantine-Card-root { background: var(--mantine-color-dark-6); border: 0; }
+.admin h4 { font-size: 19px; letter-spacing: -0.005em; }
+.admin .mantine-Table-th { font-weight: 400; color: var(--muted); }
+.admin .mantine-Table-table { --table-border-color: var(--line); }
+.admin-log { font-family: ui-monospace, Menlo, Consolas, monospace; line-height: 1.6; }
 
-.admin-pane { animation: admin-in 220ms ease both; }
-@keyframes admin-in {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: none; }
+/* Fields sit slightly below the panel they are on. */
+.admin .mantine-Input-input { background: rgba(0, 0, 0, 0.2); border-color: #35535f; }
+.admin .mantine-Input-input:focus, .admin .mantine-Input-input:focus-within { border-color: var(--mantine-color-sba-6); }
+.admin .mantine-Input-input:disabled { background: transparent; }
+.admin :is(a, button, input, select, textarea, [tabindex]):focus-visible { outline-color: var(--mantine-color-sba-6); }
+
+/* Dialogs are rendered outside .admin. */
+.mantine-Modal-content, .mantine-Modal-header { background: var(--mantine-color-dark-6); }
+.mantine-Modal-title { font-size: 19px; font-weight: 500; }
+
+/* ------------------------------------------------------------ sign-in */
+
+.admin-login {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: linear-gradient(180deg, #0a2b52 0%, #0c4a70 26%, #0e6a82 48%, #0b5a68 62%, #093a48 78%, #07151c 100%);
 }
+.admin-login form { display: grid; gap: 18px; width: 100%; max-width: 340px; }
+.admin-login img { width: auto; height: 90px; }
+.admin-login h1 { font-size: 34px; letter-spacing: -0.02em; }
 
 /* ------------------------------------------------------------ live state */
 
-.live-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--mantine-color-dark-3);
-}
-.live-dot[data-live] { background: var(--live); animation: live-ping 1.8s ease-out infinite; }
-@keyframes live-ping {
-  0% { box-shadow: 0 0 0 0 rgba(255, 84, 112, 0.65); }
-  70%, 100% { box-shadow: 0 0 0 7px rgba(255, 84, 112, 0); }
-}
-.live-label {
-  font-family: var(--mantine-font-family-monospace);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.live-label[data-live] { color: var(--live); }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--mantine-color-dark-3); }
+.live-dot[data-live] { background: var(--mint); }
+.live-label { font-size: 15px; font-weight: 500; color: var(--muted); }
+.live-label[data-live] { color: var(--mint); }
 
 /* Sidebar status: the one place the station state is always visible. */
 .side-status {
   display: block;
-  padding: 12px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
+  padding: 14px 2px 6px;
+  border-top: 1px solid var(--line);
   color: inherit;
   text-decoration: none;
-  transition: border-color 150ms;
 }
-.side-status:hover { border-color: var(--mantine-color-dark-3); }
-.side-status b { display: block; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.side-status span.sub { display: block; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-status:hover b { color: var(--mantine-color-sba-4); }
+.side-status b { display: block; font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-status span.sub { display: block; font-size: 14px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* ------------------------------------------------------------ rows inside cards */
+/* ------------------------------------------------------------ rows inside panels */
 
 .rows > * + * { border-top: 1px solid var(--line); }
-.row { padding: 12px 0; }
+.row { padding: 14px 0; }
 .rows > .row:first-child { padding-top: 0; }
 .rows > .row:last-child { padding-bottom: 0; }
 
 /* thin progress line (track / preparing) */
 .thin-bar { height: 4px; border-radius: 2px; background: var(--mantine-color-dark-4); overflow: hidden; }
-.thin-bar > i { display: block; height: 100%; background: var(--c, var(--mantine-color-sba-6)); transition: width 500ms linear; }
+.thin-bar > i { display: block; height: 100%; background: var(--c, var(--brand)); transition: width 500ms linear; }
 
-.cover-tile {
-  flex: none;
-  display: grid;
-  place-items: center;
-  border-radius: 10px;
-  background: var(--mantine-color-dark-5);
-  color: var(--mantine-color-grape-4);
-}
+.cover-tile { flex: none; display: grid; place-items: center; border-radius: 4px; background: var(--mantine-color-dark-5); color: var(--muted); }
 
 @media (prefers-reduced-motion: reduce) {
   .admin *, .admin *::before { animation: none !important; transition: none !important; }
@@ -111,15 +104,12 @@
   gap: 20px 16px;
   align-items: start;
   padding: 18px;
-  border-radius: 14px;
+  border-radius: 6px;
   background: #0e1621;
 }
 .tg-item { display: flex; flex-direction: column; gap: 4px; max-width: 360px; }
 .tg-label {
-  font-family: var(--mantine-font-family-monospace);
-  font-size: 11px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 14px;
   color: #8ba0b4;
   margin-bottom: 2px;
 }
@@ -150,4 +140,19 @@
   color: #fff;
   font: 500 14px -apple-system, "Segoe UI", Roboto, sans-serif;
   text-align: center;
+}
+
+/* Shows: a table where it fits, one block per show on narrow screens. */
+@media (max-width: 70em) {
+  .shows thead { display: none; }
+  .shows table, .shows tbody { display: block; }
+  .shows tr { display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; padding: 16px 0; position: relative; }
+  .shows td { display: block; padding: 0; border: 0; }
+  .shows td:nth-child(2) { grid-row: 2; }
+  .shows td:nth-child(3) { grid-row: 3; grid-column: 1 / -1; }
+  .shows td:nth-child(4) { grid-row: 1; grid-column: 2; padding-right: 40px; }
+  .shows .show-actions { grid-row: 4; grid-column: 1 / -1; }
+  .shows .show-actions > * { justify-content: flex-start; }
+  .shows .show-actions button { min-height: 40px; }
+  .shows .show-actions [aria-haspopup] { position: absolute; top: 7px; right: -8px; width: 40px; }
 }

@@ -1,12 +1,12 @@
 import type { ReactNode } from "react";
 import { Badge, Group, Title } from "@mantine/core";
 import type { DayName } from "../api";
-import { DAY_COLOR } from "../theme";
+import { DAY_COLOR, TONE } from "../theme";
 
 export function PaneHeader({ title, children }: { title: string; children?: ReactNode }) {
   return (
-    <Group justify="space-between" mb={4}>
-      <Title order={2} fz={26}>{title}</Title>
+    <Group justify="space-between" mb={4} mih={36}>
+      <Title order={1} fz={30} lh={1.2}>{title}</Title>
       {children}
     </Group>
   );
@@ -29,7 +29,7 @@ export function Pills({ items }: { items: [PillKind, ReactNode | null | undefine
     <Group gap={6}>
       {shown.map(([kind, x], i) => (
         <Badge key={i} tt="none" fw={500} radius="sm" size="md"
-          variant={i === firstDay ? "dot" : "light"} color={i === firstDay ? DAY_COLOR[kind as DayName] : "gray"}>
+          variant={i === firstDay ? "dot" : "light"} color={i === firstDay ? DAY_COLOR[kind as DayName] : TONE.quiet}>
           {x}
         </Badge>
       ))}

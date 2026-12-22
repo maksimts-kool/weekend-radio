@@ -50,6 +50,32 @@ def resume_point(show: dict) -> float | None:
     return pos if 0 <= pos < float(total) - 30 else None
 
 
+AIRABLE = ("ready", "done", "stopped", "missed")  # statuses of shows that can be put on air by hand
+DELETED = "deleted"  # hidden, and kept only until its time slot is over so the schedule won't rebuild it
+
+
+class ShowError(RuntimeError):
+    """A show action that can't be done, with a message for the admin and an HTTP status."""
+
+    def __init__(self, message: str, status: int = 409) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def show_actions(show: dict, busy: bool) -> list[str]:
+    """What an admin can do with a show right now. ``busy``: a show is on air or coming back on air."""
+    total = show.get("total") or (show.get("timeline") or {}).get("total")
+    can_continue = resume_point(show) is not None
+    actions = []
+    if not busy and can_continue:
+        actions.append("resume")
+    if not busy and total and show.get("status") in AIRABLE:
+        actions.append("air")
+    if show.get("status") == "live" or can_continue:
+        actions.append("end")
+    return [*actions, "delete"]
+
+
 class Station:
     def __init__(self) -> None:
         self.hub = Hub()
@@ -73,6 +99,7 @@ class Station:
         self._rejoin_task: asyncio.Task | None = None
         self._tg_poller: asyncio.Task | None = None  # receives presses of the Telegram like button
         self._request_tasks: set[asyncio.Task] = set()  # downloads of requests on their way to the air
+        self._show_control = asyncio.Lock()  # one air/continue/end/delete at a time (double clicks, two admins)
         self._baked_playing: int | None = None  # a request that is part of the show's timeline and on air
         self._tg_request_times: dict[int, deque] = defaultdict(deque)
 
@@ -229,6 +256,8 @@ class Station:
                 if show and show["status"] in ("planned", "ready"):
                     await db.update_show(sid, status="missed")
                     await self._tg_cancelled(occ)
+                elif show and show["status"] == DELETED:
+                    await db.delete_show(sid)
                 continue
             await self._tg_announce(occ, show, now)
             prep_at = occ.start - lead
@@ -295,18 +324,20 @@ class Station:
             return
         await self._air(show, offset)
 
-    async def _air(self, show: dict, offset: float = 0.0) -> None:
+    async def _air(self, show: dict, offset: float = 0.0) -> bool:
+        """Put a show on air. False (with the reason stored on the show) if Liquidsoap didn't take it."""
         try:
             await self.broadcast.start(show["id"], show["timeline"], offset)
         except LiquidsoapError as exc:
             log.error("Could not go on air: %s", exc)
             await db.update_show(show["id"], error=f"Liquidsoap: {exc}")
-            return
-        fields: dict = {"status": "live", "error": None}
+            return False
+        fields: dict = {"status": "live", "error": None, "ended_at": None}
         if not show.get("started_at"):  # keep the original start when rejoining after a restart
             fields["started_at"] = self.now() - timedelta(seconds=offset)
         await db.update_show(show["id"], **fields)
         await self._deliver_waiting_requests(show["timeline"])
+        return True
 
     async def _on_item(self, sid: str, item: dict) -> None:
         if item.get("type") == "track" and item.get("video_id"):
@@ -780,7 +811,7 @@ class Station:
 
     async def rebuild(self, sid: str) -> None:
         show = await db.get_show(sid, with_timeline=False)
-        if not show or show["status"] in ("live", "preparing"):
+        if not show or show["status"] in ("live", "preparing", DELETED):
             return
         await db.update_show(sid, status="planned", error=None)
         self.prepare(sid)
@@ -795,46 +826,75 @@ class Station:
         self.prepare(sid)
         return sid
 
-    async def air_prepared(self, sid: str) -> None:
-        if self.broadcast.on_air:
-            raise RuntimeError("A show is already on air. Stop it first.")
-        show = await db.get_show(sid)
-        if not show or not show["timeline"] or show["status"] in ("preparing", "planned"):
-            raise RuntimeError("That show is not prepared yet.")
-        await db.update_show(sid, started_at=None)
-        await self._air({**show, "started_at": None})
+    @property
+    def busy(self) -> bool:
+        """A show is on air, or the one from before a restart is on its way back."""
+        return self.broadcast.on_air or self.resuming is not None
 
-    async def resume(self, sid: str) -> None:
-        """Put a stopped show back on air from where it was stopped."""
+    async def _existing_show(self, sid: str, with_timeline: bool = True) -> dict:
+        show = await db.get_show(sid, with_timeline)
+        if not show or show["status"] == DELETED:
+            raise ShowError("That show no longer exists.", 404)
+        return show
+
+    async def _air_by_hand(self, show: dict, offset: float) -> None:
+        """Air a show on an admin's request. If it fails, the show stays as it was and can be tried again."""
         if self.broadcast.on_air:
-            raise RuntimeError("A show is already on air. Stop it first.")
-        show = await db.get_show(sid)
-        offset = resume_point(show) if show else None
-        if offset is None:
-            raise RuntimeError("That show can't be continued.")
+            raise ShowError("A show is already on air. Stop it first.")
+        if self.resuming:
+            raise ShowError("The show from before the restart is coming back on air. Try again in a minute.")
         t = 0.0
         for it in show["timeline"]["items"]:
             t += float(it["duration"])
             if t > offset and not (config.DATA_DIR / it["file"]).exists():
-                raise RuntimeError("Some of this show's audio has been cleaned up. Rebuild it instead.")
-        await db.update_show(sid, started_at=None, ended_at=None)
-        await self._air({**show, "started_at": None}, offset)
+                raise ShowError("Some of this show's audio has been cleaned up, so it can't go on air again.")
+        if not await self._air({**show, "started_at": None}, offset):
+            raise ShowError("The stream player isn't answering, so the show is not on air. Try again in a minute.", 503)
+
+    async def air_prepared(self, sid: str) -> None:
+        """Put a prepared or past show on air from its start."""
+        async with self._show_control:
+            show = await self._existing_show(sid)
+            if not show["timeline"] or show["status"] not in AIRABLE:
+                raise ShowError("That show can't go on air: it is not prepared or is already live.")
+            await self._air_by_hand(show, 0.0)
+
+    async def resume(self, sid: str) -> None:
+        """Put a stopped show back on air from where it was stopped."""
+        async with self._show_control:
+            show = await self._existing_show(sid)
+            offset = resume_point(show)
+            if offset is None:
+                raise ShowError("That show can't be continued.")
+            await self._air_by_hand(show, offset)
 
     async def end(self, sid: str) -> None:
         """Finish a live or stopped show for good: it can no longer be continued."""
-        show = await db.get_show(sid, with_timeline=False)
-        if not show or show["status"] not in ("live", "stopped"):
-            raise RuntimeError("Only a live or stopped show can be ended.")
-        if self.broadcast.on_air and self.broadcast.show_id == sid:
-            await self.broadcast.stop()
-        await db.update_show(sid, status="done")
+        async with self._show_control:
+            show = await self._existing_show(sid, with_timeline=False)
+            if show["status"] not in ("live", "stopped"):
+                raise ShowError("Only a live or stopped show can be ended.")
+            if self.broadcast.on_air and self.broadcast.show_id == sid:
+                await self.broadcast.stop()
+            await db.update_show(sid, status="done")
 
-    async def cancel(self, sid: str) -> None:
-        task = self.prep_tasks.get(sid)
-        if task:
-            task.cancel()
-        if self.broadcast.on_air and self.broadcast.show_id == sid:
-            await self.broadcast.stop()
+    async def delete(self, sid: str) -> None:
+        """Remove a show, stopping its preparation or broadcast first. Deleting a missing show is fine."""
+        async with self._show_control:
+            self.go_live_after_prep.discard(sid)
+            task = self.prep_tasks.get(sid)
+            if task:
+                task.cancel()
+                # Wait for it: a cancelled preparation still writes its status on the way out.
+                await asyncio.gather(task, return_exceptions=True)
+            if self.broadcast.on_air and self.broadcast.show_id == sid:
+                await self.broadcast.stop()
+            now = self.now()
+            if any(o.show_id == sid and o.start <= now < o.end for o in occurrences(await db.get_days(), now)):
+                # Its slot is running: without a row, sync() would build the show again and air it.
+                await db.update_show(sid, status=DELETED)
+            else:
+                await db.delete_show(sid)
 
     # ---------------------------------------------------------------- likes
 

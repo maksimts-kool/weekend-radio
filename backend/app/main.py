@@ -20,7 +20,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from . import auth, config, db, favorites, logbuf, net, recommend, rotation, sound, telegram, tts, youtube
 from .liquidsoap import liquidsoap
 from .schedule import DAY_NAMES, occurrences
-from .station import Station, personal_request, public_request, resume_point
+from .station import DELETED, ShowError, Station, personal_request, public_request, resume_point, show_actions
 
 logbuf.setup_logging()
 log = logging.getLogger("radio.web")
@@ -57,6 +57,11 @@ app.add_middleware(
 @app.exception_handler(HTTPException)
 async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
     return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
+
+
+@app.exception_handler(ShowError)
+async def show_error(request: Request, exc: ShowError) -> JSONResponse:
+    return JSONResponse({"error": str(exc)}, status_code=exc.status)
 
 
 async def body(request: Request) -> dict:
@@ -366,6 +371,7 @@ async def admin_state(request: Request) -> dict:
     for s in shows:
         s["progress"] = station.progress.get(s["id"])
         s["resume_at"] = resume_point(s)
+        s["actions"] = show_actions(s, station.busy)
     b = station.broadcast
     return {
         "now": await station.now_payload(),
@@ -754,7 +760,7 @@ async def delete_library_entry(period: str) -> dict:
 @app.get("/api/admin/shows/{sid}", dependencies=[Depends(require_admin)])
 async def get_show(sid: str) -> dict:
     show = await db.get_show(sid)
-    if not show:
+    if not show or show["status"] == DELETED:
         raise HTTPException(404, "No such show")
     show["progress"] = station.progress.get(sid)
     return show
@@ -782,35 +788,25 @@ async def rebuild_show(sid: str) -> dict:
 
 @app.post("/api/admin/shows/{sid}/air", dependencies=[Depends(require_admin)])
 async def air_show(sid: str) -> dict:
-    try:
-        await station.air_prepared(sid)
-    except RuntimeError as exc:
-        raise HTTPException(409, str(exc))
+    await station.air_prepared(sid)
     return {"ok": True}
 
 
 @app.post("/api/admin/shows/{sid}/resume", dependencies=[Depends(require_admin)])
 async def resume_show(sid: str) -> dict:
-    try:
-        await station.resume(sid)
-    except RuntimeError as exc:
-        raise HTTPException(409, str(exc))
+    await station.resume(sid)
     return {"ok": True}
 
 
 @app.post("/api/admin/shows/{sid}/end", dependencies=[Depends(require_admin)])
 async def end_show(sid: str) -> dict:
-    try:
-        await station.end(sid)
-    except RuntimeError as exc:
-        raise HTTPException(409, str(exc))
+    await station.end(sid)
     return {"ok": True}
 
 
 @app.delete("/api/admin/shows/{sid}", dependencies=[Depends(require_admin)])
 async def delete_show(sid: str) -> dict:
-    await station.cancel(sid)
-    await db.delete_show(sid)
+    await station.delete(sid)
     return {"ok": True}
 
 

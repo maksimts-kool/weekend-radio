@@ -41,7 +41,8 @@ export function useNowPlaying(opts: NowPlayingOptions = {}) {
     };
     const poll = async () => {
       try {
-        apply(await (await fetch("/api/now", { cache: "no-store" })).json());
+        const res = await fetch("/api/now", { cache: "no-store" });
+        if (res.ok) apply(await res.json());
       } catch {
         /* try again on the next tick */
       }
@@ -124,4 +125,13 @@ export function useTick(ms = 250) {
     const t = window.setInterval(() => setN((n) => n + 1), ms);
     return () => window.clearInterval(t);
   }, [ms]);
+}
+
+/**
+ * The current server time in seconds, refreshed every ``ms`` milliseconds. Call it in the small
+ * component that shows the time, so a tick redraws only that and not the whole page.
+ */
+export function useServerNow(clockOffset: number, ms = 250) {
+  useTick(ms);
+  return Date.now() / 1000 + clockOffset;
 }

@@ -6,6 +6,7 @@ import { IconDeviceFloppy, IconEye, IconEyeOff, IconHeartFilled, IconTrash } fro
 import { api, DAY_LABEL, DAYS, type FavoriteSong, type Settings } from "../api";
 import { Cover } from "../Cover";
 import { clock, dateOf } from "../format";
+import { TONE } from "../theme";
 import { confirmThen, useAdmin } from "./ctx";
 import { PaneHeader, Pills, toNumber } from "./ui";
 
@@ -16,10 +17,10 @@ type FavForm = Pick<Settings, FavKey>;
 const pickForm = (s: Settings): FavForm => Object.fromEntries(KEYS.map((k) => [k, s[k]])) as FavForm;
 
 const STATUS: Record<FavoriteSong["status"], { label: string; color: string }> = {
-  ready: { label: "Will play", color: "green" },
-  resting: { label: "Resting", color: "yellow" },
-  few_likes: { label: "Needs likes", color: "gray" },
-  excluded: { label: "Excluded", color: "red" },
+  ready: { label: "Will play", color: TONE.good },
+  resting: { label: "Resting", color: TONE.wait },
+  few_likes: { label: "Needs likes", color: TONE.quiet },
+  excluded: { label: "Excluded", color: TONE.bad },
 };
 
 export function FavoritesPane() {
@@ -76,15 +77,15 @@ export function FavoritesPane() {
             <Text size="sm" c="dimmed">Set per day in Schedule.</Text>
             <Group gap="xl" mt="xs">
               <div>
-                <Text fz={28} fw={700} ff="monospace">{ready.length}</Text>
+                <Text fz={30} fw={500} lh={1.2}>{ready.length}</Text>
                 <Text size="xs" c="dimmed">songs ready to play</Text>
               </div>
               <div>
-                <Text fz={28} fw={700} ff="monospace">{readyMinutes}m</Text>
+                <Text fz={30} fw={500} lh={1.2}>{readyMinutes}m</Text>
                 <Text size="xs" c="dimmed">of music ready</Text>
               </div>
               <div>
-                <Text fz={28} fw={700} ff="monospace">{songs.length}</Text>
+                <Text fz={30} fw={500} lh={1.2}>{songs.length}</Text>
                 <Text size="xs" c="dimmed">liked songs</Text>
               </div>
             </Group>
@@ -139,7 +140,7 @@ function FavoritesTable({ songs }: { songs: FavoriteSong[] }) {
                 </Table.Td>
                 <Table.Td>
                   <Group gap={4} wrap="nowrap">
-                    <IconHeartFilled size={14} color="var(--mantine-color-red-5)" />
+                    <IconHeartFilled size={14} color="var(--mantine-color-mint-6)" />
                     <Text size="sm" fw={600} ff="monospace">{s.likes}</Text>
                     {s.total_likes !== s.likes && <Text size="xs" c="dimmed">/ {s.total_likes}</Text>}
                   </Group>

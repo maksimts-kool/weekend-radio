@@ -46,7 +46,7 @@ export function LogPane() {
       </PaneHeader>
       <Card withBorder padding={0} radius="lg">
         <ScrollArea h="70vh" viewportRef={viewport}>
-          <Code block bg="transparent" fz="xs" style={{ whiteSpace: "pre-wrap" }}>
+          <Code block className="admin-log" bg="transparent" fz={13} style={{ whiteSpace: "pre-wrap" }}>
             {lines.map((l, i) => (
               <div key={i} style={{ color: LEVEL_COLOR[l.level] }}>
                 {new Date(l.t * 1000).toLocaleTimeString()} {l.level.padEnd(7)} {l.name}: {l.msg}

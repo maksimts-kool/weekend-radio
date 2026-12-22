@@ -256,6 +256,9 @@ export interface Progress {
 
 export type ShowStatus = "planned" | "preparing" | "ready" | "live" | "done" | "stopped" | "missed" | "failed";
 
+/** What the backend allows doing with a show right now. */
+export type ShowAction = "resume" | "air" | "end" | "delete";
+
 export interface ShowSummary {
   id: string;
   day: DayName;
@@ -272,6 +275,7 @@ export interface ShowSummary {
   progress: Progress | null;
   /** Seconds into a stopped show where it can be continued from. */
   resume_at: number | null;
+  actions: ShowAction[];
 }
 
 export interface Timeline {

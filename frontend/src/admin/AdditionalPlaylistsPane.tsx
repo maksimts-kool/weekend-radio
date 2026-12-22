@@ -13,7 +13,7 @@ import { DAY_COLOR } from "../theme";
 import { confirmThen, useAdmin } from "./ctx";
 import { PaneHeader, toNumber } from "./ui";
 
-const EXTRA_COLORS = ["#ffd43b", "#ffa94d", "#ff8787", "#74c0fc", "#da77f2", "#a9e34b", "#66d9e8", "#f783ac"];
+const EXTRA_COLORS = ["#01d5eb", "#4f97ff", "#ffc857", "#ff8fb3", "#b79bff", "#8fe388", "#7fe9f5", "#a3c9ff"];
 
 export function AdditionalPlaylistsPane() {
   const { state } = useAdmin();
@@ -147,7 +147,7 @@ function PlaylistCard({ playlist: pl, color }: { playlist: ExtraPlaylistRecord; 
       <Stack gap="md">
         <Flex gap="md" direction={{ base: "column", sm: "row" }} align={{ sm: "center" }}>
           <Group gap="sm" wrap="nowrap" miw={0} style={{ flex: 1 }}>
-            <Box style={{ width: 4, height: 52, borderRadius: 4, background: color, flexShrink: 0 }} />
+            <Box style={{ width: 10, height: 10, borderRadius: "50%", background: color, flexShrink: 0 }} />
             {pl.thumbnail && <Cover src={pl.thumbnail} size={52} />}
             <Box miw={0} style={{ flex: 1 }}>
               <Text fw={700} fz={16} truncate>{pl.name || pl.url}</Text>
@@ -259,10 +259,10 @@ function DaySplitOverview({ playlists }: { playlists: ExtraPlaylistRecord[] }) {
                   Main {mainPct}%{extraPct > 0 ? ` · Extra ${extraPct}%` : ""}
                 </Text>
               </Group>
-              <Box style={{ display: "flex", height: 7, borderRadius: 999, overflow: "hidden", gap: 2, background: "var(--mantine-color-dark-5)" }}>
+              <Box style={{ display: "flex", height: 6, borderRadius: 2, overflow: "hidden", gap: 2, background: "var(--mantine-color-dark-5)" }}>
                 {mainPct > 0 && (
                   <Tooltip label={`Main & related: ${mainPct}% (~${Math.round(cfg.duration_min * mainPct / 100)} min)`}>
-                    <Box style={{ flexGrow: mainPct, background: "var(--mantine-color-teal-5)" }} />
+                    <Box style={{ flexGrow: mainPct, background: "var(--mantine-color-mint-6)" }} />
                   </Tooltip>
                 )}
                 {active.map(({ pl, idx, pct }) => (

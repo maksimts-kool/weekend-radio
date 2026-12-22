@@ -731,7 +731,7 @@ async def list_shows(limit: int = 40) -> list[dict]:
         """SELECT id, day, scheduled_start, duration_min, manual, status, playlist_id, playlist_name, error,
                   created_at, started_at, ended_at, (timeline->>'total')::float AS total,
                   timeline->'playlist'->>'period_label' AS period_label
-           FROM shows ORDER BY scheduled_start DESC LIMIT %s""",
+           FROM shows WHERE status <> 'deleted' ORDER BY scheduled_start DESC LIMIT %s""",
         limit,
     )
     return [_show(r, False) for r in rows]  # type: ignore[misc]

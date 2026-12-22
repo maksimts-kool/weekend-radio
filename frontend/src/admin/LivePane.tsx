@@ -39,7 +39,7 @@ function Integrations() {
     <Group gap="md">
       {items.map((x) => (
         <Group key={x.label} gap={5} wrap="nowrap" c={x.ok ? "dimmed" : "yellow.5"}>
-          {x.ok ? <IconCircleCheck size={15} color="var(--mantine-color-teal-5)" /> : <IconAlertTriangle size={15} />}
+          {x.ok ? <IconCircleCheck size={15} color="var(--mantine-color-mint-6)" /> : <IconAlertTriangle size={15} />}
           <Text size="sm">{x.label}{x.ok ? "" : `: ${x.bad}`}</Text>
         </Group>
       ))}
@@ -76,7 +76,7 @@ function NowOnAir() {
           </Group>
           <Title order={3} mt={8} style={{ overflowWrap: "anywhere" }}>{isVoice ? "Voice" : item.title}</Title>
           <Text c="dimmed">{isVoice ? item.text : item.artist}</Text>
-          <div className="thin-bar" style={{ marginTop: 14, "--c": `var(--mantine-color-${color}-5)` } as React.CSSProperties}>
+          <div className="thin-bar" style={{ marginTop: 14, "--c": color } as React.CSSProperties}>
             <i style={{ width: `${(elapsed / item.duration) * 100}%` }} />
           </div>
           <Group justify="space-between" mt={6}>

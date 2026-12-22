@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
-  AppShell, Badge, Burger, Button, Center, Group, Loader, NavLink, Paper, PasswordInput, Stack, Text, Title,
+  AppShell, Badge, Burger, Button, Center, Group, Loader, NavLink, PasswordInput, Stack, Title,
 } from "@mantine/core";
 import {
   IconBrandTelegram, IconBroadcast, IconCalendarEvent, IconExternalLink, IconHeart, IconListDetails, IconLogout, IconMusicPlus,
@@ -25,18 +25,29 @@ import { TelegramPane } from "./TelegramPane";
 import "./admin.css";
 import { ShowsPane } from "./ShowsPane";
 
-const PANES: readonly { id: string; label: string; icon: Icon; el: () => React.JSX.Element }[] = [
-  { id: "live", label: "Live", icon: IconBroadcast, el: LivePane },
-  { id: "playlists", label: "Playlists", icon: IconPlaylist, el: PlaylistsPane },
-  { id: "extras", label: "Additional playlists", icon: IconPlaylistAdd, el: AdditionalPlaylistsPane },
-  { id: "schedule", label: "Schedule", icon: IconCalendarEvent, el: SchedulePane },
-  { id: "shows", label: "Shows", icon: IconListDetails, el: ShowsPane },
-  { id: "favorites", label: "Favorites", icon: IconHeart, el: FavoritesPane },
-  { id: "requests", label: "Requests", icon: IconMusicPlus, el: RequestsPane },
-  { id: "settings", label: "Settings", icon: IconSettings, el: SettingsPane },
-  { id: "telegram", label: "Telegram", icon: IconBrandTelegram, el: TelegramPane },
-  { id: "log", label: "Log", icon: IconTerminal2, el: LogPane },
+type PaneDef = { id: string; label: string; icon: Icon; el: () => React.JSX.Element };
+
+const GROUPS: readonly { title: string; panes: readonly PaneDef[] }[] = [
+  { title: "On air", panes: [
+    { id: "live", label: "Live", icon: IconBroadcast, el: LivePane },
+    { id: "schedule", label: "Schedule", icon: IconCalendarEvent, el: SchedulePane },
+    { id: "shows", label: "Shows", icon: IconListDetails, el: ShowsPane },
+  ] },
+  { title: "Music", panes: [
+    { id: "playlists", label: "Playlists", icon: IconPlaylist, el: PlaylistsPane },
+    { id: "extras", label: "Additional playlists", icon: IconPlaylistAdd, el: AdditionalPlaylistsPane },
+  ] },
+  { title: "Listeners", panes: [
+    { id: "requests", label: "Requests", icon: IconMusicPlus, el: RequestsPane },
+    { id: "favorites", label: "Favorites", icon: IconHeart, el: FavoritesPane },
+  ] },
+  { title: "Setup", panes: [
+    { id: "settings", label: "Settings", icon: IconSettings, el: SettingsPane },
+    { id: "telegram", label: "Telegram", icon: IconBrandTelegram, el: TelegramPane },
+    { id: "log", label: "Log", icon: IconTerminal2, el: LogPane },
+  ] },
 ];
+const PANES = GROUPS.flatMap((g) => g.panes);
 type PaneId = string;
 
 const paneFromHash = (): PaneId => {
@@ -63,7 +74,7 @@ function Admin() {
   const toast = useCallback((msg: string, kind: "ok" | "error" = "ok") => {
     notifications.show({
       message: msg,
-      color: kind === "error" ? "red" : "green",
+      color: kind === "error" ? "red" : "mint",
       autoClose: kind === "error" ? 6000 : 3000,
     });
   }, []);
@@ -115,7 +126,7 @@ function Admin() {
   const ctx = useMemo<AdminCtx | null>(() => (state ? { state, refresh, toast, run } : null), [state, refresh, toast, run]);
 
   if (needLogin) return <Login onDone={refresh} />;
-  if (!ctx || !state) return <Center h="60vh"><Loader type="bars" /></Center>;
+  if (!ctx || !state) return <Center h="60vh"><Loader /></Center>;
 
   const Pane = PANES.find((p) => p.id === pane)!.el;
   const pendingRequests = (state.requests ?? []).filter((r) => r.status === "pending").length;
@@ -133,8 +144,8 @@ function Admin() {
     <Ctx.Provider value={ctx}>
       <AppShell
         className="admin"
-        header={{ height: 56, collapsed: !!desktop }}
-        navbar={{ width: 230, breakpoint: "sm", collapsed: { mobile: !navOpen } }}
+        header={{ height: 60, collapsed: !!desktop }}
+        navbar={{ width: 248, breakpoint: "sm", collapsed: { mobile: !navOpen } }}
         padding="lg"
         transitionDuration={0}
       >
@@ -153,12 +164,18 @@ function Admin() {
 
         <AppShell.Navbar p="md">
           <AppShell.Section visibleFrom="sm" mb="lg">{brand}</AppShell.Section>
-          <AppShell.Section grow>
-            {PANES.map((p) => (
-              <NavLink key={p.id} href={`#${p.id}`} label={p.label} active={pane === p.id}
-                leftSection={<p.icon size={18} stroke={1.8} />}
-                rightSection={p.id === "requests" && pendingRequests > 0
-                  ? <Badge size="sm" circle color="yellow">{pendingRequests}</Badge> : undefined} />
+          <AppShell.Section grow className="admin-navs">
+            {GROUPS.map((g) => (
+              <nav key={g.title} className="admin-nav" aria-label={g.title}>
+                <h2>{g.title}</h2>
+                {g.panes.map((p) => (
+                  <NavLink key={p.id} href={`#${p.id}`} label={p.label} active={pane === p.id}
+                    aria-current={pane === p.id ? "page" : undefined}
+                    leftSection={<p.icon size={18} stroke={1.6} />}
+                    rightSection={p.id === "requests" && pendingRequests > 0
+                      ? <Badge size="sm" circle c="black" aria-label={`${pendingRequests} waiting for approval`}>{pendingRequests}</Badge> : undefined} />
+                ))}
+              </nav>
             ))}
           </AppShell.Section>
           <AppShell.Section>
@@ -209,19 +226,14 @@ function Login({ onDone }: { onDone: () => Promise<void> }) {
     }
   };
   return (
-    <Center mih="100vh" p="md">
-      <Paper withBorder p="xl" w={380} maw="100%" radius="lg" bg="dark.6">
-        <form onSubmit={submit}>
-          <Stack>
-            <img src="/logo.png" alt="" style={{ height: 64, width: "auto", alignSelf: "flex-start" }} />
-            <Title order={2}>Control panel</Title>
-            <Text size="sm" c="dimmed">Enter admin password.</Text>
-            <PasswordInput placeholder="Password" autoComplete="current-password" autoFocus required
-              value={password} onChange={(e) => setPassword(e.currentTarget.value)} error={error || undefined} />
-            <Button type="submit" loading={busy}>Log in</Button>
-          </Stack>
-        </form>
-      </Paper>
-    </Center>
+    <main className="admin-login">
+      <form onSubmit={submit}>
+        <img src="/logo.png" alt="" width={72} height={90} />
+        <Title order={1}>Control panel</Title>
+        <PasswordInput label="Admin password" size="md" autoComplete="current-password" autoFocus required
+          value={password} onChange={(e) => setPassword(e.currentTarget.value)} error={error || undefined} />
+        <Button type="submit" size="md" loading={busy}>Log in</Button>
+      </form>
+    </main>
   );
 }

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ActionIcon, Alert, Badge, Button, Card, Group, Loader, Modal, Stack, Table, Text, Tooltip } from "@mantine/core";
-import { IconMicrophone2, IconPlayerPlay, IconPlayerPlayFilled, IconPlayerStopFilled, IconTimeline, IconTrash } from "@tabler/icons-react";
+import { ActionIcon, Alert, Badge, Button, Card, Group, Loader, Menu, Modal, Stack, Table, Text } from "@mantine/core";
+import {
+  IconDots, IconMicrophone2, IconPlayerPlay, IconPlayerPlayFilled, IconPlayerStop, IconPlayerStopFilled, IconTrash,
+} from "@tabler/icons-react";
 import { api, DAY_LABEL, type Show, type ShowSummary } from "../api";
 import { clock, dateTimeOf, minutes } from "../format";
 import { KIND_COLOR, SECTION_LABEL, STATUS_COLOR } from "../theme";
@@ -25,7 +27,7 @@ export function ShowsPane() {
         {state.shows.length === 0 ? (
           <Text c="dimmed">No shows yet.</Text>
         ) : (
-          <Table.ScrollContainer minWidth={760}>
+          <div className="shows">
             <Table highlightOnHover verticalSpacing="sm">
               <Table.Thead>
                 <Table.Tr>
@@ -37,7 +39,7 @@ export function ShowsPane() {
                 {state.shows.map((s) => <ShowRow key={s.id} show={s} onOpen={() => setOpen(s.id)} />)}
               </Table.Tbody>
             </Table>
-          </Table.ScrollContainer>
+          </div>
         )}
       </Card>
       {open && <TimelineModal id={open} onClose={() => setOpen(null)} />}
@@ -46,8 +48,6 @@ export function ShowsPane() {
 }
 
 function ShowRow({ show: s, onOpen }: { show: ShowSummary; onOpen: () => void }) {
-  const { run, state } = useAdmin();
-  const canAir = !state.engine.on_air && ["ready", "done", "stopped", "missed"].includes(s.status) && !!s.total;
   return (
     <Table.Tr>
       <Table.Td>
@@ -63,61 +63,83 @@ function ShowRow({ show: s, onOpen }: { show: ShowSummary; onOpen: () => void })
         {s.progress && <Text size="xs" c="dimmed">{s.progress.stage} {s.progress.done}/{s.progress.total}</Text>}
         {s.error && <Text size="xs" c="red" maw={420}>{s.error}</Text>}
       </Table.Td>
-      <Table.Td><Text size="sm" ff="monospace">{s.total ? minutes(s.total) : "–"}</Text></Table.Td>
-      <Table.Td>
-        <Group gap={6} justify="flex-end" wrap="nowrap">
-          {s.total ? <Button size="xs" variant="default" leftSection={<IconTimeline size={14} />} onClick={onOpen}>Timeline</Button> : null}
-          {canAir && <AirButtons show={s} />}
-          <EndButton show={s} />
-          <Tooltip label="Delete">
-            <ActionIcon variant="subtle" color="red" aria-label="Delete" onClick={() => confirmThen(
-              `Delete ${s.id}?${s.status === "live" ? " Stops the broadcast." : ""}`, "Delete",
-              () => run(() => api(`/api/admin/shows/${s.id}`, { method: "DELETE" }), "Deleted"),
-            )}>
-              <IconTrash size={16} />
-            </ActionIcon>
-          </Tooltip>
+      <Table.Td><Text size="sm" ff="monospace" style={{ whiteSpace: "nowrap" }}>{s.total ? minutes(s.total) : "–"}</Text></Table.Td>
+      <Table.Td className="show-actions">
+        <Group gap={8} justify="flex-end" wrap="nowrap">
+          <MainAction show={s} />
+          {s.total ? <Button size="xs" variant="default" onClick={onOpen}>View songs</Button> : null}
+          <MoreActions show={s} />
         </Group>
       </Table.Td>
     </Table.Tr>
   );
 }
 
-/** Put a show on air: a stopped show continues where it stopped. */
-function AirButtons({ show: s, onDone }: { show: ShowSummary; onDone?: () => void }) {
-  const { run } = useAdmin();
-  const airFromStart = () => confirmThen("Put this show on air from the start?", "Air now", () => {
-    run(() => api(`/api/admin/shows/${s.id}/air`, { body: {} }), "On air");
+/** The show actions with their questions and messages. Which ones apply comes from the backend. */
+function useShowActions(s: ShowSummary, onDone?: () => void) {
+  const { run, state } = useAdmin();
+  const name = `the ${DAY_LABEL[s.day]} show of ${dateTimeOf(s.scheduled_start)}`;
+  const post = (action: string, done: string) => {
+    run(() => api(`/api/admin/shows/${s.id}/${action}`, { body: {} }), done);
     onDone?.();
-  }, false);
-  if (s.resume_at == null) {
-    return <Button size="xs" variant="default" leftSection={<IconPlayerPlay size={14} />} onClick={() => airFromStart()}>Air now</Button>;
-  }
-  return (
-    <>
-      <Button size="xs" leftSection={<IconPlayerPlay size={14} />} onClick={() => {
-        run(() => api(`/api/admin/shows/${s.id}/resume`, { body: {} }), "Show continued");
-        onDone?.();
-      }}>
-        Continue from {clock(s.resume_at)}
-      </Button>
-    </>
-  );
+  };
+  const comesBack = state.upcoming.some((u) => u.id === s.id && Date.parse(u.start) > state.server_time * 1000);
+  return {
+    resume: () => post("resume", "Show continued"),
+    air: () => confirmThen(`Put ${name} on air from the beginning?`, "Play on air", () => post("air", "On air"), false),
+    end: () => (s.status === "live"
+      ? confirmThen(`Take ${name} off air? You won't be able to continue it. To pause it instead, use Stop broadcast on the Live page.`,
+        "End the show", () => post("end", "Show ended"))
+      : confirmThen(`Mark ${name} as finished? You won't be able to continue it from ${clock(s.resume_at ?? 0)}.`,
+        "Mark as finished", () => post("end", "Marked as finished"), false)),
+    remove: () => confirmThen(
+      `Delete ${name}?${s.status === "live" ? " This takes it off air." : ""}${
+        comesBack ? " It is still on the schedule, so a new one will be built in its place." : ""}`,
+      "Delete",
+      () => { run(() => api(`/api/admin/shows/${s.id}`, { method: "DELETE" }), "Deleted"); onDone?.(); },
+    ),
+  };
 }
 
-/** End a live or stopped show for good, so it can no longer be continued. */
-function EndButton({ show: s, onDone }: { show: ShowSummary; onDone?: () => void }) {
-  const { run } = useAdmin();
-  if (s.status !== "live" && s.status !== "stopped") return null;
+/** The one thing you would most likely do with this show: continue a stopped one, or air one that hasn't played. */
+function MainAction({ show: s, onDone }: { show: ShowSummary; onDone?: () => void }) {
+  const act = useShowActions(s, onDone);
+  if (s.actions.includes("resume")) {
+    return (
+      <Button size="xs" leftSection={<IconPlayerPlay size={14} />} onClick={act.resume}>
+        Continue from {clock(s.resume_at ?? 0)}
+      </Button>
+    );
+  }
+  if (s.actions.includes("air") && s.status !== "done") {
+    return <Button size="xs" leftSection={<IconPlayerPlay size={14} />} onClick={act.air}>Play on air</Button>;
+  }
+  return null;
+}
+
+/** Everything else, in words, behind the button at the end of the row. */
+function MoreActions({ show: s }: { show: ShowSummary }) {
+  const act = useShowActions(s);
+  const airIsMain = !s.actions.includes("resume") && s.status !== "done";
   return (
-    <Button size="xs" variant="default" onClick={() => confirmThen(
-      s.status === "live" ? "End show now?" : "End show?",
-      "End show",
-      () => { run(() => api(`/api/admin/shows/${s.id}/end`, { body: {} }), "Show ended"); onDone?.(); },
-      s.status === "live",
-    )}>
-      End
-    </Button>
+    <Menu position="bottom-end" width={250}>
+      <Menu.Target>
+        <ActionIcon variant="subtle" color="gray" size={30} aria-label={`More actions for ${dateTimeOf(s.scheduled_start)}`}>
+          <IconDots size={18} />
+        </ActionIcon>
+      </Menu.Target>
+      <Menu.Dropdown>
+        {s.actions.includes("air") && !airIsMain && (
+          <Menu.Item leftSection={<IconPlayerPlay size={16} />} onClick={act.air}>Play from the beginning</Menu.Item>
+        )}
+        {s.actions.includes("end") && (
+          <Menu.Item leftSection={<IconPlayerStop size={16} />} onClick={act.end}>
+            {s.status === "live" ? "End the show" : "Mark as finished"}
+          </Menu.Item>
+        )}
+        <Menu.Item color="red" leftSection={<IconTrash size={16} />} onClick={act.remove}>Delete</Menu.Item>
+      </Menu.Dropdown>
+    </Menu>
   );
 }
 
@@ -166,12 +188,7 @@ function TimelineModal({ id, onClose }: { id: string; onClose: () => void }) {
         </div>
       }>
       <Stack gap="sm">
-        {tl && summary && !state.engine.on_air && summary.status !== "preparing" && summary.status !== "planned" && (
-          <Group gap={6}>
-            <AirButtons show={summary} onDone={onClose} />
-            <EndButton show={summary} onDone={onClose} />
-          </Group>
-        )}
+        {tl && summary && <Group><MainAction show={summary} onDone={onClose} /></Group>}
         {tl?.warnings.map((w) => <Alert key={w} color="yellow" variant="light" p="xs">{w}</Alert>)}
         {!tl && <Loader size="sm" />}
         {tl?.sections.map((sec) => (
@@ -191,12 +208,12 @@ function TimelineModal({ id, onClose }: { id: string; onClose: () => void }) {
                     <Table.Td>
                       {it.type === "announcement" ? (
                         <Group gap={6} wrap="nowrap" align="flex-start">
-                          <IconMicrophone2 size={15} color="var(--mantine-color-grape-4)" style={{ flex: "none", marginTop: 2 }} />
-                          <Text size="sm" fs="italic" c="grape.2">{it.text}</Text>
+                          <IconMicrophone2 size={15} color="var(--mantine-color-dark-2)" style={{ flex: "none", marginTop: 2 }} />
+                          <Text size="sm" c="dimmed">{it.text}</Text>
                         </Group>
                       ) : (
                         <Text size="sm">
-                          {it.rank ? <Text span c="red.4" ff="monospace">#{it.rank} </Text> : null}
+                          {it.rank ? <Text span c={KIND_COLOR.favorites} ff="monospace">#{it.rank} </Text> : null}
                           {it.title} <Text span c="dimmed">· {it.artist}</Text>
                           {it.via && <Text span size="xs" c="dimmed"> · via {VIA_LABEL[it.via] ?? it.via}</Text>}
                         </Text>

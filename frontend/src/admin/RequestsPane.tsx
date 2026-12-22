@@ -6,6 +6,7 @@ import { IconCheck, IconDeviceFloppy, IconMusicPlus, IconTrash, IconX } from "@t
 import { api, type Settings, type SongRequest } from "../api";
 import { Cover } from "../Cover";
 import { clock, dateTimeOf } from "../format";
+import { TONE } from "../theme";
 import { confirmThen, useAdmin } from "./ctx";
 import { PaneHeader, toNumber } from "./ui";
 
@@ -18,11 +19,11 @@ type ReqForm = Pick<Settings, ReqKey>;
 const pickForm = (s: Settings): ReqForm => Object.fromEntries(KEYS.map((k) => [k, s[k]])) as ReqForm;
 
 const STATUS: Record<SongRequest["status"], { label: string; color: string }> = {
-  pending: { label: "Pending", color: "yellow" },
-  queued: { label: "Queued", color: "blue" },
-  playing: { label: "Playing", color: "green" },
-  played: { label: "Played", color: "gray" },
-  rejected: { label: "Rejected", color: "red" },
+  pending: { label: "Pending", color: TONE.wait },
+  queued: { label: "Queued", color: TONE.info },
+  playing: { label: "Playing", color: TONE.good },
+  played: { label: "Played", color: TONE.quiet },
+  rejected: { label: "Rejected", color: TONE.bad },
 };
 
 export function RequestsPane() {
@@ -120,15 +121,15 @@ export function RequestsPane() {
             </form>
             <Group gap="xl" mt="xs">
               <div>
-                <Text fz={28} fw={700} ff="monospace">{pending}</Text>
+                <Text fz={30} fw={500} lh={1.2}>{pending}</Text>
                 <Text size="xs" c="dimmed">pending</Text>
               </div>
               <div>
-                <Text fz={28} fw={700} ff="monospace">{active}</Text>
+                <Text fz={30} fw={500} lh={1.2}>{active}</Text>
                 <Text size="xs" c="dimmed">queued / playing</Text>
               </div>
               <div>
-                <Text fz={28} fw={700} ff="monospace">{reqs.length}</Text>
+                <Text fz={30} fw={500} lh={1.2}>{reqs.length}</Text>
                 <Text size="xs" c="dimmed">shown</Text>
               </div>
             </Group>
@@ -215,7 +216,7 @@ function RequestsTable({ requests, onReject }: { requests: SongRequest[]; onReje
                   <Group gap={2} wrap="nowrap">
                     {r.status === "pending" && (
                       <Tooltip label="Approve">
-                        <ActionIcon variant="subtle" color="green" aria-label="Approve"
+                        <ActionIcon variant="subtle" color="mint" aria-label="Approve"
                           onClick={() => approve(r)}>
                           <IconCheck size={16} />
                         </ActionIcon>
@@ -223,7 +224,7 @@ function RequestsTable({ requests, onReject }: { requests: SongRequest[]; onReje
                     )}
                     {(r.status === "pending" || r.status === "queued") && (
                       <Tooltip label="Reject">
-                        <ActionIcon variant="subtle" color="orange" aria-label="Reject"
+                        <ActionIcon variant="subtle" color="gray" aria-label="Reject"
                           onClick={() => onReject(r)}>
                           <IconX size={16} />
                         </ActionIcon>
